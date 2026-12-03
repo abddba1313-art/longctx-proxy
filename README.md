@@ -91,6 +91,22 @@ The GUI is a launcher + dashboard: it runs `proxy/proxy.py` with a local Python 
 
 Survey of related projects (context-canary, Letta/MemGPT, context-rot detectors, compression proxies such as tokenfold / copium / LLMLingua): each covers pieces; none closes G3→G4→G5. Details and sources: [docs/related-work.md](docs/related-work.md).
 
+## Find your model's baseline - monitoring-only mode
+
+You do not have to use compression at all. With echo/probe monitoring alone you can measure what your own model actually keeps:
+
+1. Leave compression off, keep monitoring on.
+2. Seed N key facts at growing context lengths (8K, then double: 16K, 32K, 64K, 128K).
+3. After each step, ask back the earliest facts. The dashboard records the recall rate and the length where answers start to drift.
+4. The curve you get - what this model still holds at what length - is your baseline.
+
+What the measured limit is for:
+
+- **Task splitting with evidence**: keep the instructions and facts that matter inside the limit; summarize and re-feed before crossing it instead of hoping the model remembers.
+- **Compression timing stops being guesswork**: trigger it as you approach the limit, not after the context explodes.
+- **Model choice gets data**: compare recall curves across models for your real workload (long-document translation vs multi-turn agents).
+- **Regressions become visible**: re-run after a model or setting change; a curve shifted left is degradation you catch before your users do.
+
 ## Quick start (Windows)
 
 1. Install **Python 3.10+** (tick "Add Python to PATH").
