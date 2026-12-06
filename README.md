@@ -37,7 +37,7 @@ Both layers are deterministic, add no model calls of their own, and are no-ops o
 - Checkpoint state engine: extracts goals / rules / facts / TODOs from history into a compact state block; filters harness & system-injected noise; detects user corrections ("not A, it's B") and goal drift.
 - Dynamic compression ratio with density-adaptive band (clamped 0.50–0.75, honest UI when the band collapses to a fixed value).
 - Hot-layer protection: recent messages and pinned facts are never compressed.
-- Deterministic fidelity backfill: URLs, file paths, versions, IPs, emails, IDs and numbers are regex-extracted from the source and backfilled into summaries (inspired by LLMLingua-2's force-reserve idea); token-boundary cut repair.
+- Deterministic fidelity backfill: URLs, file paths, versions, IPs, emails, IDs and numbers are regex-extracted from the source and backfilled into summaries (inspired by [LLMLingua-2](https://arxiv.org/abs/2403.12968)'s force-reserve idea); token-boundary cut repair.
 - Evidence folding: before a tool result is dropped, its evidence lines are folded into the checkpoint.
 - Task modes (auto / table / legal-engineering / off): code blocks, tables and clauses kept verbatim when they matter.
 - Parallel map-reduce digest with per-provider concurrency control; re-compaction of already-compressed history when it grows again.
@@ -227,12 +227,12 @@ Most day-to-day settings live in the GUI (profiles, ratio, task mode, window, ro
 
 | Basis | Used for |
 |---|---|
-| Anthropic, *The components of agent memory* (2026) | fact provenance and volatility (3.47), keeping injected context small and index-like, and the injected-instruction / memory-poisoning defences (3.50 / 3.51) |
-| LongMemEval, arXiv 2410.10813 | abstention and knowledge-update probe types (3.43) |
-| GAIR ContextRot, arXiv 2606.29718 | terminal-state classification: give up / uncertain / confident / no answer (3.43) |
-| arXiv 2611.04169 | same-key conflicting facts as a primary long-context failure mode; conflict-source scan (3.42) |
-| REMORY, arXiv 2610.11287 | paired-judge protocol for the first action after re-injection (`first_action_eval.py`) |
-| LLMLingua-2 | force-reserve idea behind deterministic fidelity backfill |
+| Anthropic, [*The components of agent memory*](https://www.anthropic.com/research/components-of-agent-memory) (2026) | fact provenance and volatility (3.47), keeping injected context small and index-like, and the injected-instruction / memory-poisoning defences (3.50 / 3.51) |
+| LongMemEval, [arXiv 2410.10813](https://arxiv.org/abs/2410.10813) | abstention and knowledge-update probe types (3.43) |
+| GAIR ContextRot, [arXiv 2606.29718](https://arxiv.org/abs/2606.29718) | terminal-state classification: give up / uncertain / confident / no answer (3.43) |
+| [arXiv 2611.04169](https://arxiv.org/abs/2611.04169) | same-key conflicting facts as a primary long-context failure mode; conflict-source scan (3.42) |
+| REMORY, [arXiv 2610.11287](https://arxiv.org/abs/2610.11287) | paired-judge protocol for the first action after re-injection (`first_action_eval.py`) |
+| [LLMLingua-2](https://arxiv.org/abs/2403.12968) | force-reserve idea behind deterministic fidelity backfill |
 
 The loop breaker (3.48 / 3.49) is **not** paper-derived. It is an engineering response to decoding loops observed in local 35B-class models; we do not claim research novelty for it.
 
