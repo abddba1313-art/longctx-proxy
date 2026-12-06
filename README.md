@@ -223,6 +223,19 @@ python test_v2_units.py
 
 Most day-to-day settings live in the GUI (profiles, ratio, task mode, window, routing, pricing).
 
+## References & what each feature is based on
+
+| Basis | Used for |
+|---|---|
+| Anthropic, *The components of agent memory* (2026) | fact provenance and volatility (3.47), keeping injected context small and index-like, and the injected-instruction / memory-poisoning defences (3.50 / 3.51) |
+| LongMemEval, arXiv 2410.10813 | abstention and knowledge-update probe types (3.43) |
+| GAIR ContextRot, arXiv 2606.29718 | terminal-state classification: give up / uncertain / confident / no answer (3.43) |
+| arXiv 2611.04169 | same-key conflicting facts as a primary long-context failure mode; conflict-source scan (3.42) |
+| REMORY, arXiv 2610.11287 | paired-judge protocol for the first action after re-injection (`first_action_eval.py`) |
+| LLMLingua-2 | force-reserve idea behind deterministic fidelity backfill |
+
+The loop breaker (3.48 / 3.49) is **not** paper-derived. It is an engineering response to decoding loops observed in local 35B-class models; we do not claim research novelty for it.
+
 ## Limitations (honest)
 
 - **Echo ≠ recall.** A model can remember without repeating; the green line is a cheap passive proxy — probes and the offline audit exist to cover its blind spots.
