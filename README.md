@@ -33,7 +33,9 @@ Both layers are deterministic, add no model calls of their own, and are no-ops o
 
 ### Switches, and how to verify it actually fired
 
-Both layers are on by default. Every knob is an environment variable:
+Both layers are on by default. In the GUI they are the **循环护栏** row of the routing panel: two checkboxes, five number boxes, a **自检** button and a live intervention count. Saving writes `routing.json`, which the proxy re-reads on every request — **no restart, no environment variables**.
+
+If you run the proxy by hand, the same seven knobs are environment variables (the GUI values win when both are present):
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -54,6 +56,15 @@ Verification is a log line, not a claim. When the guard intervenes the proxy wri
 ```
 
 No such line on traffic you know loops? Either the guard is off, or the repetition was not strict. It only fires on exact periodic repetition — that is deliberate, a false positive would truncate a correct answer.
+
+**Reading the counters** (自检 button → `retry / cut / tool_note / tool_hard`):
+
+| What you see | What it means | What to do |
+|---|---|---|
+| All zeros but you have seen loops | The repeat was not strict — same dead end, different wording | Nothing; this layer only cuts verbatim cycles. Fix the task instead. |
+| `retry` high, `cut` low | The nudge pulls the model back; the guard is doing its job | Leave it alone |
+| `cut` high | The loop starts after 600 chars were already released | Raise warm-up to 1200–2000 chars, or lower temperature upstream |
+| `tool_note` / `tool_hard` high | The agent is stuck on a problem, not decoding | Look at what the tool returns — empty results and errors, not a model bug |
 
 ## Features
 
