@@ -58,7 +58,7 @@ messagebox = _TranslatingBox()
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8082
 DEFAULT_LISTEN = f"{LISTEN_HOST}:{LISTEN_PORT}"
-APP_VERSION = "5.1.6"
+APP_VERSION = "5.1.7"
 DEFAULT_THRESHOLD = 14000
 DEFAULT_RATIO = 0.50  # v2.0 实测最佳中心值；自适应区间为 ±0.10
 # 格子限幅 0.50~0.75：超过 0.75 时 proxy.py 的 DENSITY_MIN 会大于 DENSITY_MAX，
@@ -1432,6 +1432,19 @@ class App:
                                 "stop": "interrupt"}[self.v_rt_policy.get()],
                 "hide_thinking": bool(self.v_rt_hide.get()),
                 "chat_archive": bool(self.v_rt_arch.get())}
+        # 5.1.7 循环护栏：写 loop_guard 段，代理逐请求热读（同采样接管规矩）。
+        lg = {"guard": bool(self.v_lg_guard.get()),
+              "tool_guard": bool(self.v_lg_tool.get())}
+        for key in ("retries", "warmup", "warmup_s", "note_at", "hard_at"):
+            s = self.lg_entries[key].get().strip()
+            if not s:
+                continue
+            try:
+                f = float(s)
+            except ValueError:
+                continue
+            lg[key] = f if key == "warmup_s" else int(f)
+        conf["loop_guard"] = lg
         for key in ("temperature", "top_p", "top_k", "seed", "max_tokens",
                     "presence_penalty", "frequency_penalty", "repeat_penalty"):
             s = self.rt_entries[key].get().strip()
@@ -1450,8 +1463,35 @@ class App:
             self._say(f"[路由接管] 写盘失败：{exc}\n", "err")
             return
         self._refresh_routing_hint()
+        self._refresh_loop_hint()
         self._say("[路由接管] 已保存，代理下一个请求即生效（无需重启 8080/8082）\n",
                   "ok")
+
+    def _refresh_loop_hint(self, net: bool = False) -> None:
+        """护栏状态行：左边是配置（离线也看得到），右边是代理报的介入次数。
+
+        net=True（点"自检"）才去问 8082——建界面时不能为了这行字卡住启动。
+        """
+        rc = load_routing().get("loop_guard")
+        lg = rc if isinstance(rc, dict) else {}
+        on = ("单轮" if lg.get("guard", True) else "单轮关") + \
+             ("·跨轮" if lg.get("tool_guard", True) else "·跨轮关")
+        text = f"已保存：{on}"
+        if net:
+            host, port = getattr(self, "_active_listen", (LISTEN_HOST, LISTEN_PORT))
+            try:
+                with urllib.request.urlopen(
+                        f"http://{host}:{port}/proxy/stats", timeout=1.5) as r:
+                    d = json.loads(r.read().decode("utf-8"))
+                c = (d.get("loop_guard") or {}).get("count") or {}
+                text += (f" · 代理已介入：重发 {int(c.get('retry') or 0)} 次"
+                         f" / 掐断 {int(c.get('cut') or 0)} 次"
+                         f" / 工具提醒 {int(c.get('tool_note') or 0)} 次"
+                         f" / 工具叫停 {int(c.get('tool_hard') or 0)} 次")
+            except Exception:
+                text += " · 代理未运行，读不到介入计数"
+        if hasattr(self, "lbl_lg"):
+            self.lbl_lg.configure(text=text)
 
     def _refresh_routing_hint(self) -> None:
         rc = load_routing()
@@ -2046,6 +2086,37 @@ class App:
         rout.pack(fill="x", pady=(0, 6), before=top)
         rc = load_routing()
         self.rt_entries = {}
+        # 5.1.7：循环护栏开关搬上来。以前只有环境变量——Windows 用户不会设、
+        # 不会关，也没法确认它到底有没有拦过。这里写 routing.json 的 loop_guard
+        # 段，代理逐请求热读；右边状态行给介入次数，自证不用翻日志。
+        lg = rc.get("loop_guard") if isinstance(rc.get("loop_guard"), dict) else {}
+        lgrow = ttk.Frame(rout)
+        lgrow.pack(side="bottom", fill="x", pady=(4, 0))
+        ttk.Label(lgrow, text="循环护栏").pack(side="left")
+        self.v_lg_guard = BooleanVar(value=bool(lg.get("guard", True)))
+        ttk.Checkbutton(lgrow, text="单轮", variable=self.v_lg_guard).pack(
+            side="left", padx=(4, 0))
+        self.v_lg_tool = BooleanVar(value=bool(lg.get("tool_guard", True)))
+        ttk.Checkbutton(lgrow, text="跨轮工具", variable=self.v_lg_tool).pack(
+            side="left", padx=(4, 8))
+        self.lg_entries = {}
+        for key, label, w, dflt in (
+                ("retries", "重发", 3, 1),
+                ("warmup", "预热字", 5, 600),
+                ("warmup_s", "预热秒", 4, 2.5),
+                ("note_at", "提醒第N次", 4, 3),
+                ("hard_at", "叫停第N次", 4, 5)):
+            v = lg.get(key, dflt)
+            ttk.Label(lgrow, text=label).pack(side="left", padx=(4, 1))
+            e = ttk.Entry(lgrow, width=w)
+            e.insert(0, str(v))
+            e.pack(side="left")
+            self.lg_entries[key] = e
+        ttk.Button(lgrow, text="自检", command=lambda:
+                   self._refresh_loop_hint(net=True)).pack(side="left", padx=(8, 2))
+        self.lbl_lg = ttk.Label(lgrow, foreground="#666")
+        self.lbl_lg._i18n_skip = True   # 动态文本，_refresh_loop_hint 重画
+        self.lbl_lg.pack(side="left", padx=2)
         # 5.1.6：弱模型防重复三参数放第二行——主行已经排满，再往右挤会裁掉保存/状态。
         pen = ttk.Frame(rout)
         pen.pack(side="bottom", fill="x", pady=(4, 0))
@@ -2094,6 +2165,7 @@ class App:
         self.lbl_rt._i18n_skip = True   # 动态文本，_refresh_routing_hint 重画
         self.lbl_rt.pack(side="left", padx=4)
         self._refresh_routing_hint()
+        self._refresh_loop_hint()          # 只画配置，不联网
 
         ctxbox = ttk.LabelFrame(outer, text="任务模型历史实况", padding=6)
         ctxbox.pack(fill="x", pady=(6, 0))
