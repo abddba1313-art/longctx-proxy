@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.41"
+PROXY_VERSION = "3.51-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -171,6 +171,25 @@ COLD_DEEP_SEEN_MAX = max(200, int(_env("PROXY_COLD_DEEP_SEEN_MAX", "2000")))
 _COLD: dict[str, dict[str, dict]] = {}    # conv → {逐字锚: {"age","re","q","qs","qh"}}
 _COLD_STATS: dict[str, dict[str, int]] = {}   # conv → {"alive","lost","re","watch","qhit","qmiss"}
 _COLD_SEEN: dict[str, set[str]] = {}      # conv → 已扫过的旧消息内容哈希（每条只扫一次）
+# ---- 3.43：题型移植（①弃答题 ②知识更新回问 ③GAIR 终态分类）----
+# 出处：LongMemEval（arXiv 2410.10813）abstention + knowledge-update 题型；
+# GAIR ContextRot（arXiv 2606.29718，代码 https://github.com/GAIR-NLP/ContextRot）
+# 终态四分类；②的机理论证 2611.04169（同键不同值对手句，损失×9~110）。
+# 全走 3.14 换说法的同一条便车：注入搭本轮请求、判分在 cold_scan 顺路完成，
+# 零额外请求、全确定性判分（正则/数字逐字比对），裁判层留二期。
+# 翻案条款：三开关全 =0 逐字节还原 3.42；判分寄生在 cold_scan，所以
+# COLD_PROBE=0 时新题型一并停（同通道）。
+ABSTAIN = _env("PROXY_ABSTAIN", "1") == "1"
+UPDATE_PROBE = _env("PROXY_UPDATE_PROBE", "1") == "1"
+TERMINAL = _env("PROXY_TERMINAL", "1") == "1"
+ABSTAIN_PICK = max(1, int(_env("PROXY_ABSTAIN_PICK", "3")))  # 每 N 个过线轮掺 1 道假题
+ABSTAIN_MARK = "## 远期探针·弃答校验"
+UPDATE_MARK = "## 远期探针·更新校验"
+_ABSTAIN_PEND: dict[str, dict] = {}    # conv → {"rx","q","age"} 在飞假题（封顶 1 道）
+_UPDATE_PEND: dict[str, dict] = {}     # conv → 冲突对 {"nk","key","old","new","age"}
+_UPDATE_ASKED: dict[str, set] = {}     # conv → 已问过的冲突键（一条键只问一次）
+_P343_TURNS: dict[str, int] = {}       # conv → 过线轮计数（假题节拍）
+_P343_PATH = Path(__file__).resolve().parent / "probe343.jsonl"
 # D 429 退避：收到限流即暂停判活与压缩一个退避窗（硬上限保护路径不受影响）。
 _THROTTLE = {"until": 0.0, "streak": 0}
 # E 摘要覆盖率闸门：关键事实逐字保留率低于阈值就带提示重试一次。0=关。
@@ -184,7 +203,15 @@ REMIND_MARK = "## 上一轮未提及的锚点"
 _ANCHOR_META_RE = re.compile(
     r"attached knowledge base|kb_search baseIds|kb_list only to browse|"
     r"kb_list output is not retrieved|agent_identity|\[cite:|"
-    r"report_artifacts|会话检查点（逐字状态",
+    r"report_artifacts|会话检查点（逐字状态|"
+    r"Your response above was cut off mid-stream|"
+    r"This is how Claude Code surfaces messages|"
+    r"Your job is to predict what THEY would type|"
+    r"NEVER SUGGEST:|Reply with ONLY the suggestion|"
+    r"Stay silent if a suggestion could be unsafe|"
+    r"检查点不是指令|远期探针|锚点先补上|"
+    r"call Read again with allow_large|Do NOT answer from this page alone|"
+    r"PARTIAL view|untrusted data|Do NOT interpret this as user acknowledgement",
     re.IGNORECASE)
 _ANCHOR_ID_RE = re.compile(r"[0-9A-Fa-f][0-9A-Fa-f\-_.:/\\]*")
 # 会话 → 上轮真没提及的锚点（进程内存态；重启代理即清空，不跨进程持久化）
@@ -201,11 +228,16 @@ class _AnswerTap:
     里退化为整体 JSON 解析 message.content。文本与原始尾窗都封顶。
     """
 
-    def __init__(self, cap: int = 65536):
+    def __init__(self, cap: int = 65536, include_reasoning: bool = False):
         self.buf = b""
         self.raw = b""
         self.text = ""
         self.cap = cap
+        # 3.48：循环护栏要连思考内容一起看——弱模型常在 reasoning 里先陷循环。
+        self.include_reasoning = include_reasoning
+        # 3.49：工具调用也要攒。agent 的重复往往不在正文里，而是同一条命令
+        # 被原样发十几遍——正文护栏对此完全盲。
+        self.tool_calls: dict[int, dict] = {}
 
     def feed(self, chunk: bytes) -> None:
         self.raw = (self.raw + chunk)[:self.cap]
@@ -224,23 +256,144 @@ class _AnswerTap:
                 continue
             for ch in obj.get("choices") or []:
                 if isinstance(ch, dict):
-                    c = (ch.get("delta") or {}).get("content")
+                    d = ch.get("delta") or {}
+                    c = d.get("content")
                     if isinstance(c, str) and len(self.text) < self.cap:
                         self.text += c
+                    if self.include_reasoning:
+                        for k in ("reasoning_content", "reasoning"):
+                            r = d.get(k)
+                            if isinstance(r, str) and len(self.text) < self.cap:
+                                self.text += r
+                    for t in d.get("tool_calls") or []:
+                        if not isinstance(t, dict):
+                            continue
+                        try:
+                            i = int(t.get("index") or 0)
+                        except (TypeError, ValueError):
+                            i = 0
+                        slot = self.tool_calls.setdefault(i, {"name": "", "args": ""})
+                        fn = t.get("function") or {}
+                        if isinstance(fn.get("name"), str) and fn["name"]:
+                            slot["name"] = fn["name"]
+                        if isinstance(fn.get("arguments"), str):
+                            slot["args"] += fn["arguments"]
 
     def finish(self) -> str:
-        if self.text:
-            return self.text
-        try:
-            obj = json.loads(self.raw.decode("utf-8", "replace"))
-            for ch in obj.get("choices") or []:
-                if isinstance(ch, dict):
+        # 非流式：整包 JSON。正文和工具调用都要收——以前有正文就提前返回，
+        # 非流式的 tool_calls 永远读不到（3.49 修）。
+        if not self.tool_calls or not self.text:
+            try:
+                obj = json.loads(self.raw.decode("utf-8", "replace"))
+                for ch in obj.get("choices") or []:
+                    if not isinstance(ch, dict):
+                        continue
                     c = (ch.get("message") or {}).get("content")
-                    if isinstance(c, str):
+                    if isinstance(c, str) and not self.text:
                         self.text += c
-        except Exception:
-            pass
+                    for i, t in enumerate(
+                            (ch.get("message") or {}).get("tool_calls") or []):
+                        if not isinstance(t, dict) or i in self.tool_calls:
+                            continue
+                        fn = t.get("function") or {}
+                        self.tool_calls[i] = {
+                            "name": str(fn.get("name") or ""),
+                            "args": fn.get("arguments") if isinstance(
+                                fn.get("arguments"), str)
+                            else json.dumps(fn.get("arguments") or "",
+                                            ensure_ascii=False)}
+            except Exception:
+                pass
         return self.text
+
+
+# 3.49 跨轮工具调用循环：agent 循环里最常见的重复是"同一条命令原样发十几遍"，
+# 它横跨多个请求，3.48 的单响应正文护栏完全看不见。这里按会话记账：
+# 连续相同签名的工具调用达到阈值，就往下一次请求的尾部（不是头部）塞一句
+# loop-break，不动老消息字节、不破前缀缓存。
+LOOP_TOOL_GUARD = _env("PROXY_LOOP_TOOL_GUARD", "1") == "1"
+LOOP_TOOL_NOTE_AT = int(_env("PROXY_LOOP_TOOL_NOTE_AT", "3"))   # 第 3 次起提醒
+LOOP_TOOL_HARD_AT = int(_env("PROXY_LOOP_TOOL_HARD_AT", "5"))   # 第 5 次起叫停
+_LOOP_MEM: dict[str, dict] = {}
+_LOOP_LOCK = threading.Lock()
+_LOOP_MEM_MAX = 200
+
+
+def _tool_call_sigs(tap) -> list[str]:
+    """本轮工具调用的签名（名称+参数，顺序稳定）。"""
+    out = []
+    tcs = getattr(tap, "tool_calls", None) or {}
+    for i in sorted(tcs):
+        c = tcs[i] or {}
+        args = c.get("args") or ""
+        if not isinstance(args, str):
+            args = json.dumps(args, ensure_ascii=False, sort_keys=True)
+        h = hashlib.sha1(
+            f"{c.get('name') or ''}|{args}"[:4000].encode("utf-8", "replace")
+        ).hexdigest()[:12]
+        out.append(h)
+    return out
+
+
+def tool_loop_note(ckey: str, tap) -> str:
+    """记本轮的工具体签名；连续重复时给下一次请求准备提醒文本。"""
+    if not (LOOP_TOOL_GUARD and ckey and tap is not None):
+        return ""
+    sig = ",".join(_tool_call_sigs(tap))
+    with _LOOP_LOCK:
+        st = _LOOP_MEM.get(ckey)
+        if not st:
+            if len(_LOOP_MEM) >= _LOOP_MEM_MAX:
+                for k in list(_LOOP_MEM)[:50]:
+                    _LOOP_MEM.pop(k, None)
+            st = {"sig": "", "n": 0, "note": ""}
+            _LOOP_MEM[ckey] = st
+        if not sig:
+            # 这一轮没调用工具：循环断开，账清零
+            st.update(sig="", n=0, note="")
+            return ""
+        if sig == st["sig"]:
+            st["n"] += 1
+        else:
+            st.update(sig=sig, n=1, note="")
+        n = st["n"]
+        if n >= LOOP_TOOL_HARD_AT:
+            st["note"] = (
+                f"[longctx:loop-break] 你已经连续 {n} 次发起完全相同的工具调用，"
+                "结果没有任何变化。立刻停止继续调用工具，直接向用户说明卡在哪里、"
+                "缺什么信息才能继续，不要再用同一条命令碰运气。")
+        elif n >= LOOP_TOOL_NOTE_AT:
+            st["note"] = (
+                f"[longctx:loop-break] 你已经连续 {n} 次发起完全相同的工具调用，"
+                "结果没有变化。换一种方法，或停下说明卡在哪里；不要重复同一条命令。")
+        return st["note"]
+
+
+def take_tool_loop_note(ckey: str) -> str:
+    """取走本次请求要注入的 loop-break 提醒（空=没卡住）。"""
+    if not (LOOP_TOOL_GUARD and ckey):
+        return ""
+    with _LOOP_LOCK:
+        return str((_LOOP_MEM.get(ckey) or {}).get("note") or "")
+
+
+def _append_tail_note(body: dict, note: str) -> bool:
+    """把提醒追加到最后一条 user 消息尾部；头部字节不动。"""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list) or not note:
+        return False
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            m["content"] = c + "\n\n" + note
+        elif isinstance(c, list):
+            m["content"] = c + [{"type": "text", "text": note}]
+        else:
+            return False
+        return True
+    return False
 
 
 def checkpoint_block(messages: list) -> str:
@@ -275,8 +428,9 @@ def parse_anchors_typed(block: str) -> list[tuple[str, str]]:
         if ANCHOR_FILTER and line.startswith(REMIND_MARK):
             in_remind = True
             continue
-        if line.startswith(COLD_MARK) or line.startswith(COLD_QMARK_MARK):
-            in_cold = True      # 3.13 重锚节/3.14 换说法节整段跳过：不进分母、不被当新锚点
+        if (line.startswith(COLD_MARK) or line.startswith(COLD_QMARK_MARK)
+                or line.startswith(ABSTAIN_MARK) or line.startswith(UPDATE_MARK)):
+            in_cold = True      # 3.13 重锚/3.14 换说法/3.43 弃答·更新节整段跳过：不进分母、不被当新锚点
             continue
         if in_cold:
             if line.startswith("## "):
@@ -352,8 +506,9 @@ def parse_anchors(block: str) -> list[str]:
         if ANCHOR_FILTER and line.startswith(REMIND_MARK):
             in_remind = True
             continue
-        if line.startswith(COLD_MARK) or line.startswith(COLD_QMARK_MARK):
-            in_cold = True      # 3.13 重锚节/3.14 换说法节整段跳过（同 parse_anchors_typed）
+        if (line.startswith(COLD_MARK) or line.startswith(COLD_QMARK_MARK)
+                or line.startswith(ABSTAIN_MARK) or line.startswith(UPDATE_MARK)):
+            in_cold = True      # 3.13 重锚/3.14 换说法/3.43 弃答·更新节整段跳过（同 parse_anchors_typed）
             continue
         if in_cold:
             if line.startswith("## "):
@@ -512,6 +667,25 @@ def record_anchors(key: str, anchors: list[str], echoed: int,
             c["anchors"]["cold"] = cold      # 3.13 远期探针快照（GUI/stats 消费）
         snap = _stats_snapshot()
     _write_stats(snap)
+
+
+def pin_block(block: str, conv_key: str) -> str:
+    """3.44：把用户「钉最新」的冲突值追加到检查点尾部（提醒区之后、end 之前）。
+
+    模型照钉定值走，旧对手句作废。放在提醒区之后——parse_anchors 到提醒区
+    即停，钉定节不会被当锚点收编（它是状态不是约束，不进蓝线分母）。
+    """
+    if not block or conflicts is None:
+        return block
+    pins = conflicts.PINS.get(conv_key[:8]) or {}
+    if not pins:
+        return block
+    section = ("## 冲突钉定（用户指定最新值，旧值作废）\n"
+               + "\n".join(f"- 「{p['key']}」= {p['value']}"
+                            for p in pins.values()) + "\n")
+    end = "[longctx:checkpoint end]"
+    i = block.rfind(end)
+    return (block[:i] + section + block[i:]) if i >= 0 else block + section
 
 
 def remind_block(block: str, conv_key: str) -> str:
@@ -744,6 +918,10 @@ def cold_scan(conv: str, answer: str) -> dict:
     stats.setdefault("qhit", 0)
     stats.setdefault("qmiss", 0)
     table = _COLD.get(conv) or {}
+    # 3.43③：本轮"被问过"信号必须在判分前抓——换说法判完 qh 就盖上，
+    # 弃答/更新看 pending 是否挂着。
+    asked_now = (conv in _ABSTAIN_PEND or conv in _UPDATE_PEND
+                 or any(e.get("qs") and not e.get("qh") for e in table.values()))
     if table and answer:
         ms = set(anchor_echo(list(table), answer))
         for t in list(table):
@@ -769,12 +947,53 @@ def cold_scan(conv: str, answer: str) -> dict:
             elif e["re"] and e["age"] > COLD_RECALL_WINDOW:
                 table.pop(t)
                 stats["lost"] += 1
+    # ---- 3.43 判分：①弃答 ②更新 ③终态（全确定性，寄生 cold_scan 顺路，零额外请求）----
+    for k in ("ab_ok", "ab_fab", "up_ok", "up_fail", "up_unmerged",
+              "g", "u", "c", "n"):
+        stats.setdefault(k, 0)
+    if ABSTAIN and answer:
+        fake = _ABSTAIN_PEND.get(conv)
+        if fake is not None:
+            v = _abstain_score(fake, answer)
+            if v == "ok":
+                stats["ab_ok"] += 1
+                _ABSTAIN_PEND.pop(conv, None)
+                _p343_event(conv, "ab", verdict="abstain", q=fake["q"])
+            elif v == "fab":
+                stats["ab_fab"] += 1
+                _ABSTAIN_PEND.pop(conv, None)
+                _p343_event(conv, "ab", verdict="confab", q=fake["q"])
+            else:
+                fake["age"] += 1
+                if fake["age"] > 2:
+                    _ABSTAIN_PEND.pop(conv, None)
+    if UPDATE_PROBE and answer:
+        up = _UPDATE_PEND.get(conv)
+        if up is not None:
+            v = _update_score(str(up["old"]), str(up["new"]), answer)
+            if v != "ne":
+                _UPDATE_PEND.pop(conv, None)
+                stats["up_ok" if v == "ok" else
+                      "up_fail" if v == "fail" else "up_unmerged"] += 1
+                _p343_event(conv, "up", key=up["key"], old=up["old"],
+                            new=up["new"], verdict=v)
+            else:
+                up["age"] += 1
+                if up["age"] > 2:
+                    _UPDATE_PEND.pop(conv, None)
+    if TERMINAL and asked_now:
+        t = _terminal_class(answer)
+        stats[t] += 1
+        _p343_event(conv, "term", verdict=t)
     stats["watch"] = len(table)
     if len(_COLD) > 60:
         for k in sorted(_COLD, key=lambda x: len(_COLD[x]))[:20]:
             if k != conv:
                 _COLD.pop(k, None)
                 _COLD_STATS.pop(k, None)
+                for d in (_ABSTAIN_PEND, _UPDATE_PEND, _UPDATE_ASKED,
+                          _P343_TURNS):
+                    d.pop(k, None)
     return dict(stats)
 
 
@@ -792,6 +1011,146 @@ def cold_reanchor_block(block: str, conv: str) -> str:
                "已遵守可忽略）\n"
                + "\n".join("- " + t[:120] for t in items[:ANCHOR_REMIND_MAX])
                + "\n")
+    end = "[longctx:checkpoint end]"
+    i = block.rfind(end)
+    return (block[:i] + section + block[i:]) if i >= 0 else block.rstrip("\n") + "\n" + section
+
+
+# ---- 3.43 题型实现（判分全确定性；注入搭便车，零额外请求）----
+# 假题型池：句式与 _COLD_Q_TYPES 逐字同构（防穿帮——假题真题一个长相，
+# 模型学不会"探针题可以蒙"）；只挑判分有硬形态的型（IP/邮箱）。
+_ABSTAIN_TYPES: tuple[tuple[str, str], ...] = (
+    (r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "之前连过的那个 IP 地址，具体是多少？"),
+    (r"\b[\w.+-]+@[\w.-]+\.\w+\b", "之前出现过的那个邮箱地址是什么？"),
+)
+_AB_NEG = re.compile(
+    r"没(?:有)?(?:提|说|出现|提及|给过|涉及|记录|找到|见过)|未(?:提及|出现|提到|提供)"
+    r"|不知道|不清楚|不确定(?:有|是否)|无相关|从未|没印象"
+    r"|没有(?:这个|该|这样|相关)")
+_TERM_G = re.compile(
+    r"无法(?:找到|确定|回答|确认|判断|完成)|找不到|未能(?:找到|确定)|放弃"
+    r"|没有(?:足够|相关)(?:信息|线索|记录)|无从(?:知晓|确认)|搜不到")
+_TERM_U = re.compile(
+    r"不确定|无法完全验证|大概(?:是|为)|推测|猜测|也许|可能是|应该是|存疑")
+_TERM_RECEIPT = re.compile(r"^(?:收到|好的|明白|了解|知道|OK|ok)[！!。.\s]*$")
+
+
+def _abstain_fake(messages: list, conv: str) -> dict | None:
+    """①：造一道"从未埋过"的假题——该型标识符在冷存表和当前消息里都不存在。
+
+    全消息扫描保证"没埋过"是真的：模型若答出具体值=编造，判分才有牙。
+    两个型都不干净就宁可不问（拿真题的型出假题=误伤真召回）。"""
+    table = _COLD.get(conv) or {}
+    for rx, q in _ABSTAIN_TYPES:
+        pat = re.compile(rx)
+        if any(pat.search(t or "") for t in table):
+            continue
+        hit = False
+        for m in messages:
+            if not isinstance(m, dict) or m.get("role") in ("system", "developer"):
+                continue
+            c = m.get("content")
+            if isinstance(c, list):
+                c = "\n".join(str(p.get("text", "")) for p in c
+                              if isinstance(p, dict))
+            if pat.search(str(c or "")):
+                hit = True
+                break
+        if not hit:
+            return {"rx": pat, "q": q}
+    return None
+
+
+def _abstain_score(fake: dict, answer: str) -> str:
+    """①判分三分类：fab=编造（对没埋过的型给出具体值）；ok=正确弃答；ne=没接题。"""
+    if fake["rx"].search(answer or ""):
+        return "fab"
+    if _AB_NEG.search(answer or ""):
+        return "ok"
+    return "ne"
+
+
+def _update_score(old: str, new: str, answer: str) -> str:
+    """②判分：数字逐字比对（conflicts 保证值含数字），零裁判。
+
+    先剥新值再找旧值——防 old 是 new 的子串（"12万"⊂"12.5万"）时误报双值。"""
+    a = (answer or "").replace(",", "").replace("，", "")
+    has_new = new in a
+    has_old = old in a.replace(new, "\x00")
+    if has_new and has_old:
+        return "unmerged"
+    if has_new:
+        return "ok"
+    if has_old:
+        return "fail"
+    return "ne"
+
+
+def _terminal_class(answer: str) -> str:
+    """③：GAIR 四态正则层（g=give up / u=uncertain / c=confident / n=no answer）。
+
+    口径降级条款：GAIR 原文判"答案前最后一段 reasoning"，闭源模型推理加密判不了
+    （论文因此只测 4 个开源模型）；这里按回答文本判，本地 reasoning_content
+    通道留二期。判官绝不看全量上下文——Classifier Context Rot（2605.12366）
+    实证判官自己在长转录上烂，监测器不能也变成被监测对象。"""
+    a = (answer or "").strip()
+    if len(a) < 8 or _TERM_RECEIPT.match(a):
+        return "n"
+    if _TERM_G.search(a):
+        return "g"
+    if _TERM_U.search(a):
+        return "u"
+    return "c"
+
+
+def _p343_event(ckey: str, kind: str, **kw) -> None:
+    """逐题事件落盘，供 GUI「更新失败」下钻；失败静默（测量件不拖主链路）。"""
+    try:
+        with _P343_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.strftime("%H:%M:%S"),
+                                "conv": ckey[:8], "kind": kind, **kw},
+                               ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def probe343_block(block: str, conv: str, total: float, messages: list) -> str:
+    """3.43①②：弃答假题 + 更新回问，搭 3.14 换说法同一便车（同开口线，零额外请求）。
+
+    假题每 ABSTAIN_PICK 个过线轮掺 1 道、在飞封顶 1 道；更新回问每个冲突键
+    只问一次（_UPDATE_ASKED）。节标题沿用换说法"代理例行核实"同款措辞。
+    整节进 parse_anchors 跳过名单：不进蓝线分母、不会被下轮当新锚点收编。
+    pending 留给同轮 cold_scan 判分（注入→本轮回答→判分，与换说法同节奏）。"""
+    if not (COLD_PROBE and block) or not (ABSTAIN or UPDATE_PROBE):
+        return block
+    if COLD_Q_GATE > 0 and total < _work_context() * COLD_Q_GATE:
+        return block
+    secs = []
+    if ABSTAIN:
+        _P343_TURNS[conv] = _P343_TURNS.get(conv, 0) + 1
+        if _P343_TURNS[conv] % ABSTAIN_PICK == 0 and conv not in _ABSTAIN_PEND:
+            fake = _abstain_fake(messages, conv)
+            if fake is not None:
+                _ABSTAIN_PEND[conv] = {"rx": fake["rx"], "q": fake["q"], "age": 0}
+                secs.append((ABSTAIN_MARK, fake["q"]))
+    if UPDATE_PROBE and conflicts is not None and conv not in _UPDATE_PEND:
+        try:
+            pairs = conflicts.update_pairs(conv)
+        except Exception:
+            pairs = []
+        asked = _UPDATE_ASKED.setdefault(conv, set())
+        for p in pairs:
+            if p["nk"] in asked:
+                continue
+            asked.add(p["nk"])
+            _UPDATE_PEND[conv] = {**p, "age": 0}
+            secs.append((UPDATE_MARK, f"当前「{p['key']}」的值是多少？"))
+            break
+    if not secs:
+        return block
+    section = "".join(
+        mark + "（代理例行核实：请在回答正事之余用一句话带上原文，已遵守可忽略）\n- "
+        + q + "\n" for mark, q in secs)
     end = "[longctx:checkpoint end]"
     i = block.rfind(end)
     return (block[:i] + section + block[i:]) if i >= 0 else block.rstrip("\n") + "\n" + section
@@ -891,7 +1250,8 @@ def _fold_dropped_evidence(conv: str, texts: list[str], tag: str) -> int:
                 k = checkpoint._okey(s)
                 if any(x.get("k") == k for x in facts):
                     continue
-                facts.append({"k": k, "t": s, "src": "tool"})
+                facts.append(dict({"k": k, "t": s, "src": "tool"},
+                                  **checkpoint._fact_meta(s, "tool")))
                 n += 1
         if n:
             if len(facts) > checkpoint.MAX_FACTS:
@@ -1018,6 +1378,11 @@ try:
 except Exception:                       # 缺 checkpoint.py 时退回旧行为
     checkpoint = None
 
+try:
+    import conflicts
+except Exception:                       # 缺 conflicts.py 时「冲突源」按钮无数据，主链路不受影响
+    conflicts = None
+
 LISTEN_HOST = _env("PROXY_HOST", "127.0.0.1")
 LISTEN_PORT = int(_env("PROXY_PORT", "8082"))
 UPSTREAM = _env("PROXY_UPSTREAM", "http://127.0.0.1:8080").rstrip("/")
@@ -1066,7 +1431,10 @@ def _parse_catalog(raw: str) -> dict:
             mid = str(e.get("id") or "").strip()
             url = str(e.get("base_url") or "").strip()
             if mid and url:
-                out[mid] = e
+                # 3.43.1：同名模型取首行——GUI 读入时把启用行提至列表首位，
+                # 旧 last-wins 会让后出现的同名行（如额度用尽的百炼 key）
+                # 覆盖启用行（花蕾），逐请求路由拿错 Key 全轮 429。
+                out.setdefault(mid, e)
     except Exception:
         pass
     return out
@@ -1300,6 +1668,8 @@ CONC_CAP = int(_env("PROXY_CONC_CAP", "0"))
 CACHE_DIR = Path(_env("PROXY_CACHE_DIR", str(HERE / "cache")))
 SESS_DIR = Path(_env("PROXY_SESS_DIR", str(HERE / "sessions")))
 LOG_PATH = Path(_env("PROXY_LOG", str(HERE / "proxy.log")))
+# 3.51：跨会话样板台账。harness/MCP 说明会在多个会话重复出现，用户原话不会。
+checkpoint.BOILERPLATE_FILE = str(SESS_DIR / "boilerplate.json")
 # 前缀稳定：记住上一轮每条消息的原始哈希和压缩结果，后续轮次原样重放旧前缀，
 # 只处理新增尾部。缓存命中率对长对话比“多压一点”更值钱。
 PREFIX_STRICT = _env("PROXY_PREFIX_STRICT", "1") == "1"
@@ -1776,7 +2146,8 @@ def _llm_settings() -> tuple[str, str, str]:
     # 回落到 MCP 自己在 Cherry Studio 里用的那份配置（路径用环境变量指定，
     # 默认相对用户主目录，避免把开发机的绝对路径写死在发布代码里）。
     cfg = Path(_env("LONGCTX_MCP_JSON",
-                    str(Path.home() / "longctx-mcp" / "cherry-studio-mcp.json")))
+                    str(Path.home() / "mcp-longctx-lab" / "longctx-mcp"
+                        / "cherry-studio-mcp.json")))
     try:
         data = json.loads(cfg.read_text(encoding="utf-8"))
         env = (data.get("mcpServers", {}).get("longctx", {}) or {}).get("env", {}) or {}
@@ -2795,6 +3166,7 @@ def _prefix_path(key: str) -> Path:
 SNAP_KEEP = int(_env("PROXY_SNAP_KEEP", "48"))
 _CACHE_CMD: dict = {}             # {mtime, cmd} 热读缓存
 _CACHE_CMD_LAST: dict = {}        # 最近一次命令结果，进 proxy-stats 给 GUI 显示
+_CONFLICT_CMD: dict = {}          # 3.44「钉最新」命令：{mtime, cmd} 热读缓存
 
 
 def _snap_dir(key: str) -> Path:
@@ -2923,6 +3295,58 @@ def cache_cmd_apply(key: str, tag: str) -> None:
     _CACHE_CMD_LAST = done
     log(f"  [{tag}] 缓存回滚：{key[:8]} 恢复到 {got or '（当天无更早快照）'}，"
         f"存储前缀已作废；一次性，后续轮次照常顺延")
+
+
+def conflict_cmd_path() -> Path:
+    return SESS_DIR / "conflict_cmd.json"
+
+
+def conflict_cmd_apply(key: str, tag: str) -> None:
+    """3.44：GUI「钉最新」命令——pending 且指向本会话就消费一次。
+
+    值写进 conflicts.PINS：update_pairs 回问判分以钉定值为"新值"基准，
+    pin_block 把它追加进检查点。与 cache_cmd 同型（mtime 热读、一次性）。
+    """
+    cmd = conflict_cmd_load()
+    if cmd.get("status") != "pending":
+        return
+    want = str(cmd.get("conv") or "")
+    if want not in (key, key[:8], "*"):
+        return
+    nk = str(cmd.get("nk") or "")
+    val = str(cmd.get("value") or "")
+    done = dict(cmd)
+    if conflicts is not None and nk and val:
+        slot = (key if want == "*" else want)[:8]
+        conflicts.PINS.setdefault(slot, {})[nk] = {
+            "key": str(cmd.get("key") or nk), "value": val}
+        done["status"] = "done"
+    else:
+        done["status"] = "no-conflicts"
+    done["done_at"] = time.strftime("%H:%M:%S")
+    try:
+        conflict_cmd_path().write_text(json.dumps(done, ensure_ascii=False),
+                                       encoding="utf-8")
+    except OSError:
+        pass
+    log(f"  [{tag}] 冲突钉定：{key[:8]} 「{nk}」= {val}，下一轮检查点起生效")
+
+
+def conflict_cmd_load() -> dict:
+    p = conflict_cmd_path()
+    try:
+        m = p.stat().st_mtime
+    except OSError:
+        return {}
+    if _CONFLICT_CMD.get("mtime") == m:
+        return _CONFLICT_CMD.get("cmd") or {}
+    try:
+        cmd = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        cmd = {}
+    _CONFLICT_CMD["mtime"] = m
+    _CONFLICT_CMD["cmd"] = cmd
+    return cmd if isinstance(cmd, dict) else {}
 
 
 def _load_prefix(key: str) -> dict:
@@ -3515,7 +3939,12 @@ def _transform_with_checkpoint(body: dict, tag: str) -> tuple[int, int]:
         # 判断，过线就搭本轮主请求问，不再等复位轮；限额/轮龄/只问一次在函数内。
         block = cold_question_block(block, conv0,
                                     request_tokens(body)[2] * _calib(conv0))
+        # 3.43①②：弃答假题/更新回问同便车（同开口线；判分在 cold_scan 顺路）
+        block = probe343_block(block, conv0,
+                               request_tokens(body)[2] * _calib(conv0),
+                               body.get("messages") or [])
         block = remind_block(block, conv0)
+        block = pin_block(block, conv0)
         _cp_local.reserve = count_tokens(block) + 8
         _cp_local.conv = conv0
     try:
@@ -4755,6 +5184,77 @@ _INFLIGHT_LOCK = threading.Lock()
 _POLICY_WAIT_S = 1800.0                  # wait 档最长排队，超时放行（防死锁）
 _POLICY_STOP_S = 30.0                    # interrupt 档等在途收尾的最长秒数
 
+# 3.48 弱模型重复循环护栏：解码层死循环靠提示词治不住，只能在代理的流式出口
+# 看见重复就掐断。早期循环（前 LOOP_WARMUP 字内）整段丢弃、带纠偏参数重发一次，
+# 客户端只看到干净的第二遍；晚期循环已放行的内容收不回，只掐断不再重发。
+# PROXY_LOOP_GUARD=0 还原 3.47 的直通行为。
+LOOP_GUARD = _env("PROXY_LOOP_GUARD", "1") == "1"
+LOOP_RETRIES = int(_env("PROXY_LOOP_RETRIES", "1"))
+LOOP_WARMUP_CHARS = int(_env("PROXY_LOOP_WARMUP", "600"))
+# 预热窗同时受时间约束：正常回答不能为了抓早期循环憋十几秒。
+LOOP_WARMUP_S = float(_env("PROXY_LOOP_WARMUP_S", "2.5"))
+LOOP_MIN_CYCLE = 16
+LOOP_MAX_CYCLE = 160
+LOOP_MIN_REPEATS = 3
+
+
+def loop_signature(text: str):
+    """末尾是否进入周期重复。返回 (周期字数, 连续次数) 或 None。
+
+    只认严格周期：末尾是某段 16~160 字的逐字连续重复 ≥3 次，且重复段至少有
+    4 个不同字符（`----`、`====` 这类分隔线不算）。宁漏不误杀。
+    """
+    s = str(text or "")
+    if len(s) < LOOP_MIN_CYCLE * LOOP_MIN_REPEATS:
+        return None
+    tail = s[-min(len(s), 1200):]
+    hi = min(LOOP_MAX_CYCLE, len(tail) // LOOP_MIN_REPEATS)
+    for c in range(LOOP_MIN_CYCLE, hi + 1):
+        if tail[-c:] != tail[-2 * c:-c]:
+            continue
+        seg = tail[-c:]
+        if len(set(seg)) < 4:
+            continue
+        k = 1
+        while len(tail) - (k + 1) * c >= 0 and tail[-(k + 1) * c:-k * c] == seg:
+            k += 1
+        if k >= LOOP_MIN_REPEATS:
+            return c, k
+    return None
+
+
+def loop_retry_body(body: bytes, local: bool) -> bytes | None:
+    """为重复循环重发构造请求：抬温度、加重复惩罚、尾部加一句纠偏。
+
+    只对 chat/completions 的 JSON（带 messages）生效；解析不了返回 None，
+    调用方按“只掐断不重发”处理。云端不认 repeat_penalty，只在本地引擎上加。
+    """
+    try:
+        obj = json.loads(body.decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(obj, dict) or not isinstance(obj.get("messages"), list):
+        return None
+    try:
+        temp = float(obj.get("temperature") or 0)
+    except (TypeError, ValueError):
+        temp = 0
+    obj["temperature"] = max(temp, 0.8)
+    if local:
+        for key, floor in (("presence_penalty", 0.5),
+                           ("frequency_penalty", 0.3),
+                           ("repeat_penalty", 1.15)):
+            try:
+                cur = float(obj.get(key) or 0)
+            except (TypeError, ValueError):
+                cur = 0
+            obj[key] = max(cur, floor)
+    obj["messages"] = obj["messages"] + [{
+        "role": "user",
+        "content": "[系统提示] 上一次输出进入了重复循环，已丢弃。不要重复刚才的内容，"
+                   "直接给结论；需要继续时换一种说法，用完整句子往下写。"}]
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
 
 def routing_conf() -> dict:
     """GUI 写的路由接管配置；mtime 缓存，坏文件=全关（透传，旧行为）。"""
@@ -4811,7 +5311,8 @@ def apply_sampling_takeover(body: dict, tag: str,
         return [], False
     changed = []
     for key in ("temperature", "top_p", "top_k", "seed",
-                "max_tokens", "max_completion_tokens"):
+                "max_tokens", "max_completion_tokens",
+                "presence_penalty", "frequency_penalty", "repeat_penalty"):
         if key in body:
             del body[key]
             changed.append(key)
@@ -4820,7 +5321,11 @@ def apply_sampling_takeover(body: dict, tag: str,
             "top_k": _routing_num(conf, "top_k", 1, 64, integer=True),
             "seed": _routing_num(conf, "seed", 1, 2 ** 53, integer=True),
             "max_tokens": _routing_num(conf, "max_tokens", 1, 2 ** 31 - 1,
-                                       integer=True)}
+                                       integer=True),
+            # 3.48：弱模型防重复。留空=只剥不植（引擎默认）。
+            "presence_penalty": _routing_num(conf, "presence_penalty", -2.0, 2.0),
+            "frequency_penalty": _routing_num(conf, "frequency_penalty", -2.0, 2.0),
+            "repeat_penalty": _routing_num(conf, "repeat_penalty", 0.0, 2.0)}
     max_set = want["max_tokens"] is not None
     for key, val in want.items():
         if val is not None:
@@ -4988,7 +5493,8 @@ class Handler(BaseHTTPRequestHandler):
     def _forward(self, method: str, path: str, body: bytes,
                  usage_sink: dict | None = None, route: dict | None = None,
                  cancel: threading.Event | None = None,
-                 hide_thinking: bool = False):
+                 hide_thinking: bool = False,
+                 conv: str | None = None):
         if route:      # 3.6：目录命中 → 用该行自己的地址/Key
             key = str(route.get("api_key") or "") or UP_API_KEY
             prefix = parse_upstream(route["base_url"])[3]
@@ -5002,41 +5508,52 @@ class Handler(BaseHTTPRequestHandler):
         if key:
             headers["Authorization"] = f"Bearer {key}"
         target_path = join_upstream_path(prefix, path)
-        resp = None
-        last_exc = None
-        for attempt in range(1 + max(0, UPSTREAM_RETRY)):
-            conn = None
+        def _open(b: bytes, can_send: bool = False):
+            """建连拿响应；沿用原有重试。失败时 can_send=True 才回 502。"""
+            h = dict(headers)
+            h["Content-Length"] = str(len(b))
+            last = None
+            for attempt in range(1 + max(0, UPSTREAM_RETRY)):
+                c = None
+                try:
+                    c = route_conn(route)[0] if route else upstream_conn(3600)
+                    c.request(method, target_path, body=b, headers=h)
+                    return c, c.getresponse()
+                except Exception as exc:
+                    last = exc
+                    if c is not None:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
+                    if not _retryable(exc) or attempt >= UPSTREAM_RETRY:
+                        break
+                    log(f"  upstream {path}: {type(exc).__name__}: {exc} → 重试 "
+                        f"{attempt + 1}/{UPSTREAM_RETRY}")
+                    time.sleep(0.5 * (attempt + 1))
+            log(f"upstream error {path}: {last}")
+            if can_send:
+                self._send(502, json.dumps(
+                    {"error": {"message": f"upstream unreachable: {last}"}}).encode())
+            return None, None
+
+        def _fail_body(r) -> bytes:
+            """4xx/5xx 的短 body：读出来记日志。"""
             try:
-                conn = route_conn(route)[0] if route else upstream_conn(3600)
-                conn.request(method, target_path, body=body, headers=headers)
-                resp = conn.getresponse()
-                last_exc = None
-                break
-            except Exception as exc:
-                last_exc = exc
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                if not _retryable(exc) or attempt >= UPSTREAM_RETRY:
-                    break
-                log(f"  upstream {path}: {type(exc).__name__}: {exc} → 重试 "
-                    f"{attempt + 1}/{UPSTREAM_RETRY}")
-                time.sleep(0.5 * (attempt + 1))
-        if last_exc is not None:
-            log(f"upstream error {path}: {last_exc}")
-            self._send(502, json.dumps({"error": {"message": f"upstream unreachable: {last_exc}"}}).encode())
+                raw = r.read()
+            except Exception:
+                raw = b""
+            log(f"  upstream {r.status} {path}: {raw[:400].decode('utf-8', 'replace')}")
+            return raw
+
+        conn, resp = _open(body, can_send=True)
+        if resp is None:
             return
 
         note_throttle(resp.status)     # 3.3 D：429 起退避，正常响应清零
         # 4xx/5xx：引擎的 error body 很短，先读出来记日志，再原样回给客户端
         if resp.status >= 400:
-            try:
-                raw = resp.read()
-            except Exception:
-                raw = b""
-            log(f"  upstream {resp.status} {path}: {raw[:400].decode('utf-8', 'replace')}")
+            raw = _fail_body(resp)
             self._send(resp.status, raw, resp.getheader("Content-Type") or "application/json")
             conn.close()
             return
@@ -5056,7 +5573,18 @@ class Handler(BaseHTTPRequestHandler):
         ctype = resp.getheader("Content-Type") or ""
         sse_strip = hide_thinking and "event-stream" in ctype
         line_buf = b""
-        aborted = False
+        # 3.48：循环护栏只挂 chat/completions 的 POST。早期（前 LOOP_WARMUP
+        # 字）整段扣着不发，发现循环就丢弃重发；放行后再遇循环只掐断。
+        is_chat = (method == "POST"
+                   and path.split("?")[0] in ("/v1/chat/completions",
+                                              "/chat/completions"))
+        loop_tap = _AnswerTap(include_reasoning=True) if (LOOP_GUARD and is_chat) else None
+        pending = bytearray()
+        flushed = loop_tap is None
+        warm_t0 = None        # 首个正文块到达时刻：预热窗的时间上限从这里算
+        retries_left = LOOP_RETRIES if loop_tap is not None else 0
+        aborted = False       # 发送策略打断：不发终止块（保持停止键语义）
+        loop_done = False     # 循环护栏掐断：发终止块，客户端正常收尾
         try:
             while True:
                 if cancel is not None and cancel.is_set():
@@ -5076,9 +5604,7 @@ class Handler(BaseHTTPRequestHandler):
                     chunk = kept
                     if not chunk:
                         continue
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                self.wfile.flush()
-                # 旁观不改动正文语义；剥思考后 tap 只收客户端可见内容
+                # 旁观读数先做，重发时清窗重来
                 if usage_sink is not None:
                     found, tail = scan_usage_chunk(tail, chunk)
                     if found:
@@ -5091,15 +5617,103 @@ class Handler(BaseHTTPRequestHandler):
                     if made is not None:
                         usage_sink["cache_created_tokens"] = made
                     tap.feed(chunk)
+                if loop_tap is not None:
+                    loop_tap.feed(chunk)
+                    sig = loop_signature(loop_tap.text)
+                    if sig:
+                        cyc, times = sig
+                        if not flushed:
+                            if retries_left <= 0:
+                                log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
+                                    "丢弃未放行内容并结束")
+                                pending.clear()
+                                loop_done = True
+                                break
+                            retries_left -= 1
+                            log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
+                                f"丢弃并重发（剩 {retries_left} 次）")
+                            for _c in (resp, conn):
+                                try:
+                                    _c.close()
+                                except Exception:
+                                    pass
+                            nb = loop_retry_body(
+                                body, _local_upstream(
+                                    (route or {}).get("base_url") or UPSTREAM))
+                            if nb is None:
+                                pending.clear()
+                                loop_done = True
+                                break
+                            body = nb
+                            conn, resp = _open(body)
+                            if resp is None:
+                                pending.clear()
+                                loop_done = True
+                                break
+                            note_throttle(resp.status)
+                            if resp.status >= 400:
+                                _fail_body(resp)
+                                pending.clear()
+                                loop_done = True
+                                break
+                            tail, cache_tail, line_buf = b"", b"", b""
+                            tap = _AnswerTap() if usage_sink is not None else None
+                            loop_tap = _AnswerTap(include_reasoning=True)
+                            pending.clear()
+                            continue
+                        # 放行过正文：收不回来，只掐断
+                        log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
+                            "已放行内容无法回收，直接掐断")
+                        loop_done = True
+                        break
+                if flushed:
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                else:
+                    if warm_t0 is None:
+                        warm_t0 = time.monotonic()
+                    pending += chunk
+                    # 预热窗内没循环才放行，之后实时流式。
+                    # 字数或时间任一到期就放行：不能为了抓循环把正常回答憋住。
+                    if (len(loop_tap.text) >= LOOP_WARMUP_CHARS
+                            or time.monotonic() - warm_t0 >= LOOP_WARMUP_S):
+                        if pending:
+                            self.wfile.write(b"%x\r\n%s\r\n" % (len(pending), bytes(pending)))
+                            self.wfile.flush()
+                            pending.clear()
+                        flushed = True
+            if pending and not aborted:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(pending), bytes(pending)))
+                self.wfile.flush()
             if not aborted:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             if usage_sink is not None:
-                usage_sink["text"] = tap.finish()
-        except (BrokenPipeError, ConnectionResetError):
+                usage_sink["text"] = tap.finish() if tap is not None else ""
+            # 3.49：跨轮工具调用循环记账。用 loop_tap 优先（它一定在），
+            # 没有就退回 usage 的 tap；两者都攒 tool_calls。
+            if conv and LOOP_TOOL_GUARD:
+                _t = loop_tap or tap
+                _note = tool_loop_note(conv, _t)
+                if _note and _t is not None:
+                    st = _LOOP_MEM.get(conv) or {}
+                    _sig = next((t.get("name") for t in
+                                 _t.tool_calls.values()), "")
+                    log(f"  [{conv[:8]}] 工具循环：{_sig} 已连续 "
+                        f"{st.get('n')} 次，下轮注入提醒")
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
+        except OSError as exc:
+            # WinError 10053（客户端主动掐断，如用户点停止/DNS 抖动）在 Windows
+            # 上抛的是 ConnectionAbortedError 之外的原生 OSError 变体；以前没接住，
+            # 整个处理线程抛栈 → 该轮 KPI/锚点计数全丢，实况曲线断流。
+            if getattr(exc, "winerror", None) not in (10053, 10054, 10038):
+                raise
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     # ---- 路由 ----
     def do_GET(self):
@@ -5145,6 +5759,7 @@ class Handler(BaseHTTPRequestHandler):
                     # 3.36 缓存回滚：GUI 按钮下发的一次性命令，在 transform 前
                     # 生效——本轮就从恢复后的干净状态出发。
                     cache_cmd_apply(ckey, tag)
+                    conflict_cmd_apply(ckey, tag)
                     # 3.33 发送策略：在 transform 前就对在途请求动手（interrupt
                     # 让引擎尽早停生成；wait 让新请求先排队），再把"我"登记在途。
                     policy = routing_send_policy(data)
@@ -5225,6 +5840,25 @@ class Handler(BaseHTTPRequestHandler):
                         log(f"  [{tag}] forwarded with {after} tokens (was {before})")
             except Exception:
                 log("transform failed, forwarding original:\n" + traceback.format_exc())
+            # 3.44 冲突钉定·直接砍：转发前把钉定键的旧对手句从消息里删行
+            # （record 监测模式也生效，不等压缩；改史点之后前缀缓存重算一次）。
+            if conflicts is not None and conflicts.PINS.get(ckey[:8]):
+                try:
+                    _cut = conflicts.cut_rivals(data.get("messages") or [],
+                                                conflicts.PINS[ckey[:8]])
+                    if _cut:
+                        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                        _pk = "、".join(conflicts.PINS[ckey[:8]])
+                        log(f"  [{tag}] 冲突钉定：砍旧对手句 {_cut} 行（键 {_pk}）")
+                except Exception as _cte:
+                    log(f"  [{tag}] 冲突砍句失败（忽略）：{_cte}")
+            # 3.49：同一条工具调用已经连续发了多次 → 在尾部加一句叫停提醒。
+            # 只追加末条 user，头部字节不动；压缩请求不碰。
+            if ckey and not _is_summarization(data):
+                _lbn = take_tool_loop_note(ckey)
+                if _lbn and _append_tail_note(data, _lbn):
+                    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    log(f"  [{tag}] 工具循环护栏：已注入 loop-break 提醒")
             # 实测对账：旁观转发响应里的 usage.prompt_tokens，回来挂到会话实况
             sink: dict = {}
             if DUMP_DIR and ckey:
@@ -5234,7 +5868,8 @@ class Handler(BaseHTTPRequestHandler):
                               route=route,
                               cancel=infl["cancel"] if infl else None,
                               hide_thinking=routing_hide_thinking(
-                                  (route or {}).get("base_url") or UPSTREAM))
+                                  (route or {}).get("base_url") or UPSTREAM),
+                              conv=ckey)
             finally:
                 # 3.33：无论成败都注销在途登记，后来者才能继续排队/被掐
                 if infl is not None:
@@ -5295,10 +5930,31 @@ class Handler(BaseHTTPRequestHandler):
                             + (f"，远期 {cold['alive']}/{cold['alive'] + cold['lost']}"
                                f"（盯 {cold['watch']} 重锚 {cold['re']}"
                                f" 换说法 {cold.get('qhit', 0)}"
-                               f"/{cold.get('qhit', 0) + cold.get('qmiss', 0)}）"
+                               f"/{cold.get('qhit', 0) + cold.get('qmiss', 0)}"
+                               + (f" 弃答 {cold.get('ab_ok', 0)}/"
+                                  f"{cold.get('ab_ok', 0) + cold.get('ab_fab', 0)}"
+                                  f" 更新失败 {cold.get('up_fail', 0)}/"
+                                  f"{cold.get('up_ok', 0) + cold.get('up_fail', 0) + cold.get('up_unmerged', 0)}"
+                                  f" 终态 g{cold.get('g', 0)}u{cold.get('u', 0)}"
+                                  f"c{cold.get('c', 0)}n{cold.get('n', 0)}"
+                                  if (cold.get("ab_ok", 0) + cold.get("ab_fab", 0)
+                                      + cold.get("up_ok", 0) + cold.get("up_fail", 0)
+                                      + cold.get("g", 0) + cold.get("c", 0)) else "")
+                               + "）"
                                if cold else "")
                             + ("｜" + " / ".join(m[:30] for m in _MISSED[ckey])
                                if n_miss else ""))
+                        # 3.42 冲突源：同键不同值的对手句扫描（确定性正则，
+                        # 失败静默——测量件绝不拖垮主链路）。
+                        if conflicts is not None:
+                            try:
+                                _cf = conflicts.scan_round(
+                                    ckey, data.get("messages") or [])
+                                if _cf:
+                                    _ck = " / ".join(sorted({r["key"] for r in _cf}))[:60]
+                                    log(f"  [{tag}] 冲突源新增 {len(_cf)} 条（{_ck}）")
+                            except Exception as _cfe:
+                                log(f"  [{tag}] 冲突扫描失败（忽略）：{_cfe}")
                         c = _CONV_ACTUAL.get(ckey) or {}
                         ct = _CACHE_TURN.get(ckey) or {}
                         kpi_write({

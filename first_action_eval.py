@@ -559,13 +559,25 @@ def main(argv=None) -> int:
     if not events:
         print("没有可用事件：需要 PROXY_DUMP=1 且检查点带提醒节的 dump。")
         return 0
-    targets = ce.load_targets()
-    pricing = json.loads((HERE / "app" / "pricing.json").read_text(encoding="utf-8"))
+    # 公开仓库里没有 app/ 配置（targets/pricing 含用户 Key 与价格，不入库）。
+    # dry-run 和离线判据必须在裸克隆里也能跑，所以两处都容错。
+    try:
+        targets = ce.load_targets()
+    except Exception:
+        targets = []
+    try:
+        pricing = json.loads(
+            (HERE / "app" / "pricing.json").read_text(encoding="utf-8"))
+    except Exception:
+        pricing = {}
     judge_name = args.judge or (
         "deepseek-v4.1-flash-1017" if "qwen" in events[0]["model"] else "qwen3.8-flash")
     criterias = prepare(events)
-    cost = estimate_cost(events, judge_name, pricing,
-                         assume_cache=not args.no_cache_assume)
+    try:
+        cost = estimate_cost(events, judge_name, pricing,
+                             assume_cache=not args.no_cache_assume)
+    except Exception:
+        cost = 0.0
     print(f"裁判: {judge_name} · 费用估算 ≈ {cost:.2f} 元"
           f"{'（无缓存上限）' if args.no_cache_assume else '（前缀缓存共享）'}")
     if args.dry_run:

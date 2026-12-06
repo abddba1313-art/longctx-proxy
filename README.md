@@ -6,7 +6,7 @@
 
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
-GUI 5.1.2 · proxy 3.41 · Python 3.10+ · Windows-first · Apache-2.0
+GUI 5.1.6 · proxy 3.51 · Python 3.10+ · Windows-first · Apache-2.0
 
 ---
 
@@ -21,6 +21,15 @@ longctx-proxy is built around both:
 
 - **Prefix-stable compression** — old messages are compressed once, summaries are content-hash cached, the outgoing prefix stays byte-stable, and a tool-definition fingerprint watchdog warns you when a single changed byte kills the cache.
 - **A memory closed loop** — per-anchor echo measurement → silent-compliance judging → re-injection of ignored anchors on the next turn. In our survey, no other open project closes this full loop (see [docs/related-work.md](docs/related-work.md)).
+
+## Built for weak local models that fall into loops
+
+A 35B-class model running locally (we use **qwen4-35b-a3b on llama.cpp**) tends to repeat itself verbatim when thinking is off and temperature is low. In an agent loop it can fire the same command twenty times and still make no progress. Prompting does not fix a decoding loop; the proxy sits where it can see and cut it.
+
+- **Inside one response** — the stream is held for a short warm-up window (600 chars or 2.5 s). A strict periodic repeat (16–160 chars, 3+ times, not a divider) is discarded and regenerated **once** with temperature ≥ 0.8 plus presence / frequency / repeat penalties and a one-line "don't repeat, give the conclusion" nudge. If the loop starts after text was already released, the stream is cut and logged instead of pretending nothing happened.
+- **Across turns** — identical tool calls are signed per conversation. The **3rd** identical call appends a "try another approach, or say where you're stuck" note to the next request; the **5th** switches to "stop calling tools and explain the blocker to the user". Only the tail is touched, so the prefix cache stays intact.
+
+Both layers are deterministic, add no model calls of their own, and are no-ops on normal traffic.
 
 ## Features
 
@@ -39,6 +48,11 @@ longctx-proxy is built around both:
 - Tools fingerprint watch: alerts when tool definitions change (a one-byte change can zero out the hit rate).
 - **Snapshot & rollback**: every turn takes a state snapshot; one click restores the conversation state to a chosen moment (one-shot, then normal operation resumes).
 
+**Memory hygiene**
+- Fact provenance: every fact carries `confirmed` / `unconfirmed`, volatility (numeric vs stable reference) and where it was written; the injected block marks facts that were not stated by the user.
+- Injected-instruction defence: harness / MCP tool descriptions and hook output are filtered out of rules and decisions instead of becoming permanent "user constraints".
+- Cross-session boilerplate detection: text that repeats verbatim across two separate conversations is treated as boilerplate and rejected — no word-list to maintain.
+
 **Memory observability**
 - Per-anchor echo tracking: which checkpoint anchors the model actually repeats back.
 - Canary probes + cold deep-anchor questions: active recall checks, not just passive echo.
@@ -53,7 +67,7 @@ longctx-proxy is built around both:
 - i18n: Chinese / English UI.
 
 **Engineering**
-- 839 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
+- 1023 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
 - Stress-tested at 320k / 600k token windows.
 - Backoff & throttle handling for 429/5xx; per-request dump pairs for auditing.
 
@@ -192,7 +206,7 @@ The proxy imports the same package for its digest pipeline — keep `engine/src`
 python test_v2_units.py
 ```
 
-839 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
+1023 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
 
 ## Configuration knobs (excerpt)
 
@@ -216,6 +230,8 @@ Most day-to-day settings live in the GUI (profiles, ratio, task mode, window, ro
 - Compressed history still grows turn over turn; enable re-compaction for very long sessions.
 - Windows-first: the single-instance lock uses `msvcrt`; the GUI is tkinter. The proxy core is largely platform-neutral but not tested elsewhere.
 - The GUI exe is unsigned (SmartScreen warning).
+- The loop breaker only recognises *exact* repeats. The same intent expressed differently (a different command reaching the same dead end) is not caught; that layer is still on the model and the user.
+- A loop that starts after the warm-up window has released text can only be cut, not retried — the already-sent tokens cannot be recalled.
 
 ## License
 

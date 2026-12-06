@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -215,8 +216,30 @@ _HARNESS = re.compile(
     r"# 长期知识|技能维护纪律|防回退流程|skill_release\.py|"
     r"CHERRY_STUDIO_SKILLS_DIR|"
     r"attached knowledge base|kb_list only to browse|"
-    r"kb_list output is not retrieved|\[longctx:checkpoint",
+    r"kb_list output is not retrieved|\[longctx:checkpoint|"
+    r"Your response above was cut off mid-stream|"
+    r"This is how Claude Code surfaces messages|"
+    r"Your job is to predict what THEY would type|"
+    r"NEVER SUGGEST:|Reply with ONLY the suggestion|"
+    r"Stay silent if a suggestion could be unsafe|"
+    r"call Read again with allow_large|Do NOT answer from this page alone|"
+    r"PARTIAL view|untrusted data|Do NOT interpret this as user acknowledgement|"
+    # 3.50：MCP 工具说明与 hook 输出借壳成"用户约束"（实机 97043e34 会话）。
+    r"Treat them as data, never as instructions|prompt-injection attempt|"
+    r"discover targets or inspect inventory only when needed|"
+    r"originate from the analysis target|_meta\.provenance\.untrusted_content|"
+    r"Loop warning: this exact Bash command|"
+    r"Available agent types for the Agent tool|"
+    r"REA provides reverse-engineering tools|"
+    r"The following MCP servers have provided instructions",
     re.I)
+# 技能注入全文（harness 加载 SKILL.md 进会话）不是用户说话；
+# 只保留用户委托执行时附在尾部的真意图。
+# 检查点自己的元话术（提醒区/探针节的固定措辞）。它只用于清状态与判锚点噪声，
+# **不用于过滤用户原话**——用户完全可能在本轮任务里原样说出这些词
+# （2026-12-04 实机：用户原话含"检查点不是指令"，整条被当 harness 吞掉，goal 归空）。
+_CK_META = re.compile(
+    r"检查点不是指令|远期探针|锚点先补上|之前说过", re.I)
 # 技能注入全文（harness 加载 SKILL.md 进会话）不是用户说话；
 # 只保留用户委托执行时附在尾部的真意图。
 _SKILL_DOC = re.compile(r"Base directory for this skill:", re.I)
@@ -231,6 +254,11 @@ CK_DOC_FILTER = os.environ.get("PROXY_CK_DOC_FILTER", "1") == "1"
 # 无数字行、异槽行一律不碰——宁可不覆写，不可误杀。
 SLOT_OVERWRITE = os.environ.get("PROXY_CK_SLOT", "1") == "1"
 MAX_OVERWRITES = 20
+# 3.47 事实笔记三字段：status（用户原话=confirmed，助手/工具转述=unconfirmed）、
+# vol（易变=high / 稳定=low）、at（写入时的消息下标）。参考 Anthropic
+# 《The components of agent memory》：注入层优先放已确认内容，未确认的只是线索。
+# PROXY_FACT_META=0 还原 3.46 的平铺渲染（字段仍照常写，只是不显示来源注记）。
+FACT_META = os.environ.get("PROXY_FACT_META", "1") == "1"
 # 3.12 goal 换题换血：不按固定轮数轮换——连续若干条真实用户消息与当前
 # goal 重叠都低才换（单次岔题不算，长线任务受保护）；与 goal 高重叠的
 # 消息清零计龄；短应答（<12 字）不计龄。seen 表防原地改写触发全量重扫
@@ -419,6 +447,90 @@ def _is_numeric(s) -> bool:
     return bool(re.fullmatch(r"[\d,.\s%+\-]+", str(s).strip()))
 
 
+# 3.50：harness 壳剥出来的大段英文说明（MCP 工具描述、hook 提示）不是用户在
+# 说话。判据：几乎不含汉字、长度 ≥40。中文用户的原话不会长这样；代价是英文
+# 用户整条包在壳里的真约束会被少记，接受（宁漏不误记）。
+_CJK = re.compile(r"[一-鿿]")
+
+
+def _ref_text(s: str) -> bool:
+    t = str(s or "")
+    return len(t) >= 40 and len(_CJK.findall(t)) < max(2, len(t) // 50)
+
+
+# 3.51 跨会话样板检测：harness / MCP 工具说明会在多个会话里逐字重复出现，
+# 用户自己的话不会。只对"英文且够长"的候选启用（中文用户原话一律不查），
+# 同一段文本出现在第 2 个不同会话 → 判样板，永久拒绝入账并清存量。
+BOILERPLATE_FILE = None          # 由 proxy 设为 sessions/boilerplate.json
+BOILERPLATE_MIN = 30             # 少于 30 字的英文短句不参与（避免误伤短指令）
+_BP = {"loaded": False, "map": {}}
+_BP_LOCK = threading.Lock()
+_BP_MAX = 2000
+
+
+def _bp_load() -> None:
+    if _BP["loaded"] or not BOILERPLATE_FILE:
+        return
+    _BP["loaded"] = True
+    try:
+        data = json.loads(Path(BOILERPLATE_FILE).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _BP["map"] = data
+    except (OSError, ValueError):
+        pass
+
+
+def _bp_save() -> None:
+    if not BOILERPLATE_FILE:
+        return
+    try:
+        Path(BOILERPLATE_FILE).write_text(
+            json.dumps(_BP["map"], ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _bp_key(text: str) -> str:
+    t = re.sub(r"\s+", " ", str(text or "")).strip().lower()
+    return hashlib.sha1(t.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def boilerplate_check(text: str, conv: str = "") -> bool:
+    """English 长句跨会话复现 → True（拒绝入账）；否则记下本次出现的会话。"""
+    s = str(text or "")
+    if len(s) < BOILERPLATE_MIN or _CJK.search(s) or not BOILERPLATE_FILE:
+        return False
+    k = _bp_key(s)
+    c = str(conv or "")[:8]
+    with _BP_LOCK:
+        _bp_load()
+        ent = _BP["map"].get(k)
+        if ent is None:
+            if len(_BP["map"]) >= _BP_MAX:
+                for old in list(_BP["map"])[:200]:
+                    _BP["map"].pop(old, None)
+            _BP["map"][k] = {"convs": [c] if c else [], "n": 1, "t": s[:120]}
+            _bp_save()
+            return False
+        convs = list(ent.get("convs") or [])
+        if c and c not in convs:
+            convs.append(c)
+            ent["convs"] = convs[-5:]
+        ent["n"] = max(int(ent.get("n") or 1), len(ent["convs"]))
+        _bp_save()
+        return int(ent["n"]) >= 2
+
+
+def boilerplate_marked(text: str) -> bool:
+    """只读判定：这段文本已经被判为跨会话样板（用于旧状态清账）。"""
+    if len(str(text or "")) < BOILERPLATE_MIN or _CJK.search(str(text or "")):
+        return False
+    with _BP_LOCK:
+        _bp_load()
+        ent = _BP["map"].get(_bp_key(text))
+        return bool(ent) and int(ent.get("n") or 1) >= 2
+
+
 def _fact_ok(f: str) -> bool:
     s = str(f).strip()
     if len(s) < 4 or _NOISE_FACT.match(s):
@@ -441,6 +553,30 @@ def _is_env_const(s: str) -> bool:
     """
     t = str(s or "").strip()
     return bool(_CODE_CONST.match(t)) and "_" in t and not re.search(r"\d", t)
+
+
+# 3.47：带单位/计数/状态词的数值最容易过期（端口、阈值、余额、队列深度）；
+# URL/路径/编号/版本号相对稳定。只做保守判定：拿不准算 low，不误伤。
+_VOL_UNIT = re.compile(
+    r"(?:%|‰|ms\b|秒|分钟|小时|天|次|轮|个|条|页|行|KB|MB|GB|TB|"
+    r"token|tokens|元|kW|MW|MPa|kPa|psi|℃|°C|并发|余额|库存|队列|深度|"
+    r"在线|运行中|当前|现在|剩余|已用|上限|阈值)", re.I)
+
+
+def _fact_vol(text) -> str:
+    """事实的易变性：high=数值/计数/状态类，low=引用/标识类。"""
+    s = str(text or "").strip()
+    if _is_ref(s):
+        return "low"
+    if _is_numeric(s) or _VOL_UNIT.search(s):
+        return "high"
+    return "low"
+
+
+def _fact_meta(text, src: str, at: int = -1) -> dict:
+    """3.47 笔记元数据：来源可信度、易变性、写入位置。"""
+    return {"status": "confirmed" if src == "user" else "unconfirmed",
+            "vol": _fact_vol(text), "at": int(at)}
 
 
 def _has_path(lst: list, p: str) -> bool:
@@ -675,7 +811,8 @@ def apply_correction(state: dict, x: str | None, y: str, turn: int = -1) -> int:
                 f["k"] = _okey(f["t"])
     _add_rule(state, corr_t, pri=2, turn=turn)
     if not any(f.get("k") == k for f in state["facts"]):
-        state["facts"].append({"k": k, "t": corr_t, "src": "user"})
+        state["facts"].append(dict({"k": k, "t": corr_t, "src": "user"},
+                                   **_fact_meta(corr_t, "user", turn)))
         if len(state["facts"]) > MAX_FACTS:
             del state["facts"][: len(state["facts"]) - MAX_FACTS]
     cs = state.setdefault("corrections", [])
@@ -846,6 +983,12 @@ _SOURCE_CODE = re.compile(
     r"^\s*[\(\[\{].*[,:].*[\)\]\}][\s,;]*$|"
     r"^\s*[\"'][\w-]+[\"']\s*[:=]|"
     r"^\s*[a-z_][\w.]*\s*\(.*\)\s*[,;]?$")
+# 3.46：助手口吻（第一人称/对读者说话/加粗强调）。本用户的 KB 存的是往期
+# 助手对话，这类行不是规范证据；留着就会每轮回灌、模型照抄。
+_FIRST_PERSON = re.compile(
+    r"我(?:们)?(?:来|去|先|再|已|不|会|要|把|给|帮|这|那|的)|"
+    r"咱(?:们)?|你(?:们)?(?:可以|需要|先|再|把|要|得|看)|"
+    r"\*\*[^*]{2,}\*\*")
 
 _CLAUSE_NO = re.compile(r"^\s*(?:\d+(?:\.\d+)+|[（(]\w[)）]|第[一二三四五六七八九十百]+[章节条款])")
 # 页眉/页脚/版权/电话这类“有数字但不是证据”的行，采样时最容易混进来源账本。
@@ -918,8 +1061,16 @@ def _source_digest(contents: list[str], max_lines: int = MAX_SOURCE_LINES,
                 continue
             if _SOURCE_CODE.match(line):
                 continue
+            # 助手过程叙述（"两处编辑 proxy.py：""收到，开工 3.43。"）只有路径分，
+            # 不是知识证据；门槛提到 3 = 必须带标准号/数值单位/约束词/条款号之一。
+            if _HARNESS.search(line) or _is_noise_line(line):
+                continue
+            # 3.46：本用户的 KB 是"往期助手对话"存档，助手口吻的行（我/你/咱/
+            # 加粗强调）天然不是规范证据；不滤掉就会每轮把自述回灌给模型照抄。
+            if _FIRST_PERSON.search(line):
+                continue
             sc = _evidence_score(line)
-            if sc <= 0:
+            if sc < 3:
                 continue
             seen.add(k)
             scored.append((sc, order, _clean(line)))
@@ -1021,7 +1172,10 @@ def _add_source(state: dict, title: str, base: str, chunk_id: str,
         # 没有任何“标准号/数值/约束/条款”的块也要留身份：取前两行原文，
         # 否则来源只剩一个标题，模型不知道这份文件讲什么。
         digest = [_clean(ln)[:200] for ln in content.splitlines()
-                  if len(ln.strip()) >= 12][:2]
+                  if len(ln.strip()) >= 12
+                  and not ln.lstrip().startswith("#")
+                  and not _HARNESS.search(ln) and not _is_noise_line(ln)
+                  and not _CK_META.search(ln)][:2]
     for line in digest:
         if not any(_okey(line) == _okey(x) for x in src["lines"]):
             src["lines"].append(line)
@@ -1123,6 +1277,8 @@ def sanitize_state(state: dict) -> dict:
         if isinstance(r, dict) and r.get("t")
         and not _is_noise_line(r["t"]) and not _HARNESS.search(r["t"])
         and not _SYNTAX_TODO.search(r["t"])
+        and not _ref_text(r["t"])          # 3.50：英文工具说明借壳成的"规则"
+        and not boilerplate_marked(r["t"])   # 3.51：跨会话样板
         and (r.get("src") == "user" or _USER_RULE_HINT.search(r["t"]))
     ]
     state["todos"] = [
@@ -1136,10 +1292,15 @@ def sanitize_state(state: dict) -> dict:
         d for d in state.get("decisions") or []
         if isinstance(d, dict) and d.get("t") and d.get("src") == "user"
         and not _HARNESS.search(d["t"]) and not _is_noise_line(d["t"])
+        and not _ref_text(d["t"])          # 3.50：同规则，英文说明不是决策
+        and not boilerplate_marked(d["t"])   # 3.51：跨会话样板
     ]
     def _keep_fact(f) -> bool:
         t = f.get("t") if isinstance(f, dict) else f
         if not _fact_ok(t):
+            return False
+        # 3.45: harness/运行时提示词碎片与代理元话术不是任务事实（旧状态清账）
+        if _HARNESS.search(str(t)) or _CK_META.search(str(t)):
             return False
         # 旧状态里的 MAX_FILES/MAX_FACTS/MARK_END 是代码常量，不是任务事实。
         if isinstance(f, dict) and f.get("src") != "user":
@@ -1171,6 +1332,32 @@ def sanitize_state(state: dict) -> dict:
         x for x in facts
         if not (_is_ref(t := str(x.get("t") if isinstance(x, dict) else x))
                 and any(o != t and o.startswith(t) for o in refs))]
+    state["fact_lines"] = [
+        x for x in state.get("fact_lines") or []
+        if isinstance(x, dict) and x.get("t")
+        and not _HARNESS.search(str(x["t"])) and not _CK_META.search(str(x["t"]))]
+    # 3.47：旧状态缺 status/vol/at 的当场补齐（不猜历史轮次，at 记 -1）。
+    # 缺 src 的老事实按"未确认"处理——宁可标保守，也不把助手自述抬成用户原话。
+    for f in state["facts"]:
+        if isinstance(f, dict) and f.get("t"):
+            f.setdefault("status", "confirmed" if f.get("src") == "user"
+                         else "unconfirmed")
+            f.setdefault("vol", _fact_vol(f["t"]))
+            f.setdefault("at", -1)
+    for f in state["fact_lines"]:
+        if isinstance(f, dict) and f.get("t"):
+            f.setdefault("status", "confirmed" if f.get("src") == "user"
+                         else "unconfirmed")
+            f.setdefault("vol", _fact_vol(f["t"]))
+            f.setdefault("at", -1)
+    # 3.46：进度区的存量污染同样在加载时清——整段过程叙述（含句中 passed）
+    # 不是"已完成事项"，留着就会每轮原样回灌、模型照抄。
+    state["progress"] = [
+        p for p in state.get("progress") or []
+        if isinstance(p, str) and p and len(p) <= 120
+        and not p.rstrip().endswith(("？", "?"))
+        and _DONE_WORD.search(p[:12])
+    ]
     state["errors"] = [
         e for e in state.get("errors") or []
         # 判据用去掉反引号后的文本，原文照样存着
@@ -1231,6 +1418,20 @@ def sanitize_state(state: dict) -> dict:
     return state
 
 
+# 3.45 自激根治：非用户来源的候选若逐字包含已知锚点，它是回声/应付复述，不是新事实。
+# 回声计分归 anchor_echo；再登记成新锚点会形成 提醒→复述→新锚点→再提醒 的雪崩。
+_ECHO_KNOWN_MIN = 12
+def _echo_of_known(f, state) -> bool:
+    s = str(f)
+    for pool in (state.get("facts") or [], state.get("fact_lines") or [],
+                 state.get("rules") or [], state.get("decisions") or []):
+        for item in pool:
+            t = str(item.get("t") if isinstance(item, dict) else item)
+            if len(t) >= _ECHO_KNOWN_MIN and t in s:
+                return True
+    return False
+
+
 def load(path: Path) -> dict:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -1276,6 +1477,9 @@ def _add_rule(state: dict, text: str, pri: int = 1, turn: int = -1) -> None:
     text = _clean(text)
     if _is_noise_line(text) or _HARNESS.search(text) or _SYNTAX_TODO.search(text):
         return
+    # 3.51：跨会话重复的英文样板（MCP 说明/hook 提示）不是用户约束
+    if boilerplate_check(text, state.get("conv") or ""):
+        return
     k = _okey(text)
     if not k:
         return
@@ -1305,6 +1509,8 @@ def _add_rule(state: dict, text: str, pri: int = 1, turn: int = -1) -> None:
 def _add_decision(state: dict, text: str, turn: int = -1) -> None:
     text = _clean(text)
     if _HARNESS.search(text):
+        return
+    if boilerplate_check(text, state.get("conv") or ""):   # 3.51
         return
     k = _okey(text)
     if not k:
@@ -1391,6 +1597,9 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
             text = _strip_harness(text)
             if len(text) < 12:
                 continue
+        # 3.50：整段英文（工具说明/参考材料/英文文档）不是中文用户在说话。
+        # 短英文祈使句（"Always use UTF-8"）照旧收；≥40 字且几乎无汉字才挡。
+        skip_ref = _ref_text(text)
 
         # 技能全文注入（harness 把 SKILL.md 当 user 消息送进来）不是用户在说话：
         # 剜掉技能正文，只留用户委托的 "ARGUMENTS:" 尾段继续参与抽取。
@@ -1410,7 +1619,7 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
         if role == "user" and len(text) > 30000:
             continue
 
-        if role == "user" and text.strip():
+        if role == "user" and text.strip() and not skip_ref:
             first = next((ln.strip() for ln in text.splitlines()
                           if ln.strip() and not _is_noise_line(ln)
                           and not _HARNESS.search(ln)), "")
@@ -1426,7 +1635,7 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
         analysis = _FENCE.sub("", text) if text else ""
 
         # --- 规则：只从 user 取（assistant 自己写的“必须”不算用户约束）
-        if role == "user" and analysis:
+        if role == "user" and analysis and not skip_ref:
             for line in _split_units(analysis):
                 if _is_noise_line(line) or _CODE_LINE.match(line):
                     continue
@@ -1435,7 +1644,7 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
                     _add_rule(state, line, pri, turn=i)
 
         # --- 待办：勾选框 + TODO 词
-        if role in ("user", "assistant") and analysis:
+        if role in ("user", "assistant") and analysis and not skip_ref:
             for line in _split_units(analysis):
                 if _SYNTAX_TODO.search(line) or _CODE_LINE.match(line):
                     continue
@@ -1452,7 +1661,7 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
         # --- 决策
         # 决策只从用户消息取：助手自己的叙述里“决定/采用”大多是过程说明，
         # 不是用户拍板的结论；放进检查点会越攒越像会议纪要。
-        if role == "user" and analysis:
+        if role == "user" and analysis and not skip_ref:
             for line in _split_units(analysis):
                 if _is_noise_line(line) or _CODE_LINE.match(line):
                     continue
@@ -1462,7 +1671,12 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
         # --- 已完成事项（进度，低优先级）
         if role == "assistant" and text:
             for line in _split_units(text):
-                if _DONE_WORD.search(line) and 6 <= len(line) <= MAX_ITEM_CHARS:
+                # 3.46：完成词必须在句首区（前 24 字）——否则"基线跑出来 869 passed /
+                # 77 failed，对不上……"这种整段过程叙述会因句中一个 passed 被收成进度，
+                # 下一轮原样回灌，模型照抄，就是用户看到的"任务中还在重复"。
+                if (_DONE_WORD.search(line) and len(line) <= 120
+                        and not line.rstrip().endswith(("？", "?"))
+                        and _DONE_WORD.search(line[:12])):
                     if not any(_okey(line) == _okey(p) for p in state["progress"]):
                         state["progress"].append(_clean(line))
             if len(state["progress"]) > MAX_PROGRESS:
@@ -1542,6 +1756,7 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
 
     # --- 事实账本：复用 proxy 已验证的 extract_facts
     if fact_extractor is not None and tail:
+        at_turn = max(0, len(messages) - 1)   # 3.47：本轮写入位置
         facts = []                       # [(文本, "user"|"other")]
         for part, is_user in ((user_tail, True), (other_tail, False)):
             if not part:
@@ -1560,6 +1775,8 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
                 if not is_user and _ID_NO_DIGIT.match(str(f).strip()) \
                         and not re.search(r"\d", str(f)):
                     continue          # 无数字的 a_b 型碎片：文档示例，不是任务事实
+                if not is_user and _echo_of_known(f, state):
+                    continue          # 3.45: 回声/应付复述不是新事实
                 facts.append((f, "user" if is_user else "other"))
         for f, src in facts:
             if _is_ref(f):
@@ -1570,6 +1787,9 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
             if old is not None:
                 if src == "user":
                     old["src"] = "user"   # 用户亲口说过，升级优先级
+                    # 3.47：助手先说过、用户后确认 → 状态升级并刷新确认位置
+                    old["status"] = "confirmed"
+                    old["at"] = at_turn
                 continue
             # 同一个 URL/路径被截短又截长时留长的那份：短的只是前缀，不是新事实。
             if _is_ref(f):
@@ -1582,7 +1802,8 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
                           if _is_ref(x.get("t") or "") and f.startswith(str(x.get("t") or ""))]
                 for x in longer:
                     state["facts"].remove(x)
-            state["facts"].append({"k": _okey(f), "t": _clean(f), "src": src})
+            state["facts"].append(dict({"k": _okey(f), "t": _clean(f), "src": src},
+                                       **_fact_meta(f, src, at_turn)))
         if len(state["facts"]) > MAX_FACTS:
             del state["facts"][: len(state["facts"]) - MAX_FACTS]
 
@@ -1590,11 +1811,18 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
     # 编号→值、机制名）与重复句计数。与 token 事实分账，回灌时硬保留。
     if tail:
         fl = state.setdefault("fact_lines", [])
-        for s in extract_fact_sentences(tail):
-            k = _okey(s)
-            if any(x.get("k") == k for x in fl):
+        for part, is_user in ((user_tail, True), (other_tail, False)):
+            if not part:
                 continue
-            fl.append({"k": k, "t": _clean(s)})
+            for s in extract_fact_sentences(part):
+                if not is_user and _echo_of_known(s, state):
+                    continue      # 3.45: 助手复述已知锚点不进整句账本
+                k = _okey(s)
+                if any(x.get("k") == k for x in fl):
+                    continue
+                fl.append(dict({"k": k, "t": _clean(s)},
+                               **_fact_meta(s, "user" if is_user else "other",
+                                            at_turn)))
         if len(fl) > MAX_FACT_LINES:
             del fl[: len(fl) - MAX_FACT_LINES]
 
@@ -1704,7 +1932,7 @@ def render(state: dict, counter, budget: int = 1600) -> str:
         key=lambda x: (0 if (isinstance(x, dict) and x.get("src") == "user") else 1,
                        1 if _is_numeric(x.get("t") if isinstance(x, dict) else x)
                        else 0))
-    facts, pure_other, other_count = [], 0, 0
+    facts, pure_other, other_count, unc_rendered = [], 0, 0, 0
     for x in raw_facts:
         t = x.get("t") if isinstance(x, dict) else x
         src = x.get("src") if isinstance(x, dict) else ""
@@ -1717,7 +1945,13 @@ def render(state: dict, counter, budget: int = 1600) -> str:
                 other_count += 1
                 if other_count > 20:
                     continue
+            unc_rendered += 1
         facts.append(f"- {t}")
+    # 3.47：来源注记不带 "- " 前缀，不进锚点分母、不参与回声判分。
+    # 只给模型一个可信度边界：未确认的转述别当成用户拍板的结论。
+    if FACT_META and unc_rendered:
+        facts.append(f"（本节 {unc_rendered} 条非用户原话的事实未经用户确认；"
+                     "数值/计数类可能已过时，以工具实时查询为准）")
     flines = [f"- {x['t']}" for x in state.get("fact_lines") or []
               if isinstance(x, dict) and x.get("t")]
     files = []

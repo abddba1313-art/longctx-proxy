@@ -58,7 +58,7 @@ messagebox = _TranslatingBox()
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8082
 DEFAULT_LISTEN = f"{LISTEN_HOST}:{LISTEN_PORT}"
-APP_VERSION = "5.1.2"
+APP_VERSION = "5.1.6"
 DEFAULT_THRESHOLD = 14000
 DEFAULT_RATIO = 0.50  # v2.0 实测最佳中心值；自适应区间为 ±0.10
 # 格子限幅 0.50~0.75：超过 0.75 时 proxy.py 的 DENSITY_MIN 会大于 DENSITY_MAX，
@@ -1432,7 +1432,8 @@ class App:
                                 "stop": "interrupt"}[self.v_rt_policy.get()],
                 "hide_thinking": bool(self.v_rt_hide.get()),
                 "chat_archive": bool(self.v_rt_arch.get())}
-        for key in ("temperature", "top_p", "top_k", "seed", "max_tokens"):
+        for key in ("temperature", "top_p", "top_k", "seed", "max_tokens",
+                    "presence_penalty", "frequency_penalty", "repeat_penalty"):
             s = self.rt_entries[key].get().strip()
             v = None
             if s:
@@ -1913,6 +1914,15 @@ class App:
         self.btn_kpi_base = ttk.Button(kpibar2, text="更新基线",
                                        command=self._kpi_update_baseline)
         self.btn_kpi_base.pack(side="left")
+        # 3.42：「冲突源」——同键不同值的对手句一览（arXiv 2611.04169 的工程化：
+        # 掉分主因是竞争信息不是长度，这里把打架的句子揪出来给你看）。
+        self.btn_kpi_conf = ttk.Button(kpibar2, text="冲突源",
+                                       command=self._kpi_conflicts)
+        self.btn_kpi_conf.pack(side="left", padx=(6, 0))
+        # 3.43：「更新失败」下钻——逐题弃答/更新/终态事件（probe343.jsonl）。
+        self.btn_kpi_up = ttk.Button(kpibar2, text="更新失败",
+                                     command=self._kpi_update_drill)
+        self.btn_kpi_up.pack(side="left", padx=(6, 0))
         # 3.17.2：文字行也动态折行（旧版单行不换，窄列被裁——"这一行文字也遮挡"）。
         self.lbl_kpi.bind(
             "<Configure>",
@@ -1925,6 +1935,9 @@ class App:
 · 绿线＝回声重心：旧内容里还有多少被模型照着复述出来，取最近 20 轮的平均。线越高，说明旧记忆越还在。
 · 只丢不摘当轮（drp>0）绿线画断口、也不进基线：那轮旧内容被整条删除，测的是删除不是记忆。
 · 紫线＝换说法命中重心：换个问法去问旧内容，答对比例的平均。它测"真记得"，不是"照抄"。
+· 青线＝弃答率：问它没埋过的东西，多少轮老实说"没提过"。它高，"记得"里的编造水分少。
+· 红线＝更新失败率：同键改过口的值，回问还在吐旧值的占比。它高＝旧对手句在带偏模型。
+· 棕线＝放弃率：回答里 give-up/uncertain 的占比（GAIR 口径）。连升 3 轮＝窗口没满就先躺平，该压缩/重喂。
 · 灰虚线＝基线（参考水位），右端标数值。攒够 20 轮合格数据才画；不够就空着，也不给降档建议。合格＝池子里≥5 条、上下文≤10 万 token、没在退避。
 · 一段段小点＝数据还不够置信（绿线池子<5、紫线问得<3 次），只供看、不作判断依据。
 · 没有基线时绿线照常画，自己就是参照；若基线是用"探针存活率"算的（回声数据不够时的退路），灰线只当参照，不跟绿线比、不给建议。
@@ -2032,12 +2045,25 @@ class App:
                               padding=4)
         rout.pack(fill="x", pady=(0, 6), before=top)
         rc = load_routing()
+        self.rt_entries = {}
+        # 5.1.6：弱模型防重复三参数放第二行——主行已经排满，再往右挤会裁掉保存/状态。
+        pen = ttk.Frame(rout)
+        pen.pack(side="bottom", fill="x", pady=(4, 0))
+        ttk.Label(pen, text="防重复（空=不设，仅本地引擎）").pack(side="left")
+        for key, label, w in (("presence_penalty", "存在惩罚", 5),
+                              ("frequency_penalty", "频率惩罚", 5),
+                              ("repeat_penalty", "重复惩罚", 5)):
+            v = rc.get(key)
+            ttk.Label(pen, text=label).pack(side="left", padx=(6, 1))
+            e = ttk.Entry(pen, width=w)
+            e.insert(0, "" if v is None else str(v))
+            e.pack(side="left")
+            self.rt_entries[key] = e
         self.v_rt_take = BooleanVar(value=bool(rc.get("takeover")))
         ttk.Checkbutton(rout, text="采样接管", variable=self.v_rt_take).pack(
             side="left")
         rrow = ttk.Frame(rout)
         rrow.pack(side="left", padx=6)
-        self.rt_entries = {}
         for key, label, w in (("temperature", "temp", 5), ("top_p", "top_p", 5),
                               ("top_k", "top_k", 5),
                               ("seed", "seed(空=随机)", 7),
@@ -4868,6 +4894,19 @@ class App:
             if any(v is not None for v in hits):
                 poly(hits, "#7a40c8", 0.0, hi,
                      (1, 3) if asked < 3 else (8, 3))
+            # 3.43：三条新曲线。青=弃答率（越高=没埋过的越不乱编）；红=更新
+            # 失败率（越低=新值压得住旧对手句）；棕=放弃率（give-up+uncertain，
+            # GAIR 口径——它先于召回跳水抬头，是提前量）。
+            ab_s = _kpi_rate(rows, ("ab_ok",), ("ab_ok", "ab_fab"))
+            if any(v is not None for v in ab_s):
+                poly(ab_s, "#0e8f8f", 0.0, hi)
+            up_s = _kpi_rate(rows, ("up_fail",),
+                             ("up_ok", "up_fail", "up_unmerged"))
+            if any(v is not None for v in up_s):
+                poly(up_s, "#c0392b", 0.0, hi)
+            gv_s = _kpi_rate(rows, ("g", "u"), ("g", "u", "c", "n"))
+            if any(v is not None for v in gv_s):
+                poly(gv_s, "#a05a00", 0.0, hi)
             # 3.22：纵轴百分比刻度最后画；3.24 白底改矩形垫底（文本项无 background 选项）
             _kpi_draw_y_ticks(cv, hi, hp)
             # 3.16：X 轴时间刻度（HH:MM），数据源是 kpi.jsonl 每行的 t 字段。
@@ -4896,6 +4935,22 @@ class App:
                             f"重锚 {int(cold.get('re', 0))}"
                             + (f" 换说法 {qh}/{qh + qm}" if qh or qm else "")
                             + "）")
+                # 3.43：弃答/更新/终态读数（cold 累计计数，口径与曲线同源）
+                ao = int(cold.get("ab_ok", 0))
+                af = int(cold.get("ab_fab", 0))
+                uo = int(cold.get("up_ok", 0))
+                uf = int(cold.get("up_fail", 0))
+                um = int(cold.get("up_unmerged", 0))
+                tg = int(cold.get("g", 0))
+                tu = int(cold.get("u", 0))
+                tc = int(cold.get("c", 0))
+                tn = int(cold.get("n", 0))
+                if ao or af:
+                    cold_txt += f" 弃答 {ao}/{ao + af}"
+                if uo or uf or um:
+                    cold_txt += f" 更新失败 {uf}/{uo + uf + um}"
+                if tg or tu or tc or tn:
+                    cold_txt += f" 终态 g{tg}/u{tu}/c{tc}/n{tn}"
             # 3.17 ①：命中率读数（紫线对应的数）；④：持续性降档建议（≥3 轮才算）。
             hit_txt = ""
             if asked:
@@ -4918,6 +4973,12 @@ class App:
                 below, getattr(self, "kpi_down_latched", False))
             if _fire:
                 self._kpi_down_popup(below)
+            # 3.43：放弃率连升 3 轮=提前躺平预警（GAIR：give-up 先于窗口耗尽出现）。
+            giveup_txt = ""
+            rise = _kpi_tail_rise(gv_s)
+            if rise >= 3:
+                giveup_txt = (f" · 放弃率连升 {rise} 轮：模型提前躺平——"
+                              "现在压缩/重喂比继续堆上下文有用")
             filt_txt = (f" · 过滤 {self.kpi_conv}"
                         if getattr(self, "kpi_conv", None) else "")
             m_last = ma[-1] if ma and ma[-1] is not None else None
@@ -4943,7 +5004,7 @@ class App:
                       f"k {last.get('k') or 1.0:.2f} · "
                       f"数据锚 {last.get('d', 0)} · 退役 {last.get('r', 0)} · "
                       f"退避 {thr} 轮" + cold_txt + hit_txt + down_txt
-                      + filt_txt + model_txt + hint))
+                      + giveup_txt + filt_txt + model_txt + hint))
         except Exception:
             pass
 
@@ -5031,6 +5092,176 @@ class App:
             self.rb_status.configure(text=i18n.tf("写命令失败：{e}", e=exc))
             return
         self.rb_status.configure(text=i18n.tf("已下发，下一轮对话生效"))
+
+    def _kpi_conflicts(self) -> None:
+        """3.42：「冲突源」——同键不同值的对手句一览。
+        数据源是代理 conflicts.scan_round 落盘的 conflicts.jsonl；
+        背景：长上下文掉分主因是同键竞争信息，不是长度（arXiv 2611.04169）。"""
+        p = proxy_dir() / "conflicts.jsonl"
+        rows = []
+        if p.exists():
+            for ln in p.read_text(encoding="utf-8", errors="replace").splitlines()[-4000:]:
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if not isinstance(r, dict):
+                    continue
+                nk = str(r.get("nk") or "")
+                v = str(r.get("value") or "")
+                # 3.43.1：与 proxy/conflicts.py 同规——数字开头、无代码标点、
+                # 键长≥2 且非黑名单；修复前落盘的旧噪声行不进面板。
+                if (len(nk) >= 2
+                        and nk not in ("https", "http", "cite", "id", "url")
+                        and v and v[0].isdigit()
+                        and not any(c in "\"'`{}[]()<>|/\\" for c in v)):
+                    rows.append(r)
+        filt = getattr(self, "kpi_conv", None)
+        if filt:
+            rows = [r for r in rows if r.get("conv") == filt]
+        groups: dict = {}
+        for r in rows:
+            g = groups.setdefault((r.get("conv"), r["nk"]),
+                                  {"key": r.get("key") or r["nk"], "vals": {}})
+            g["vals"].setdefault(r["value"], []).append(r)
+        if not groups:
+            messagebox.showinfo(
+                "冲突源", "还没扫到同键不同值的冲突句。"
+                + (f"（当前会话过滤 {filt}）" if filt else ""))
+            return
+        win = Toplevel(self.root)
+        win.title("冲突源")
+        win.transient(self.root)
+        win.geometry("980x560")
+        ttk.Label(
+            win, wraplength=940, justify="left",
+            text=(f"共 {len(groups)} 个键出现了互相打架的值。轮数大的是新值；"
+                  "选中键组点「钉最新」＝下一轮起旧对手句直接从转发上下文删行"
+                  "（压缩/监测模式都生效），钉定值同时追加进检查点。"
+                  "同轮出现多个值多半是回声噪声，先人工核对。")).pack(
+            anchor="w", padx=12, pady=(10, 6))
+        box = ttk.Frame(win)
+        box.pack(fill="both", expand=True, padx=12, pady=4)
+        cols = ("key", "value", "state", "turn", "role", "sent")
+        tv = ttk.Treeview(box, columns=cols, show="tree headings")
+        vsb = ttk.Scrollbar(box, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vsb.set)
+        tv.heading("#0", text="会话 · 键（对手值）")
+        tv.column("#0", width=250, anchor="w")
+        for c, txt, w, a in (("key", "键", 90, "w"), ("value", "值", 100, "center"),
+                             ("state", "状态", 84, "center"),
+                             ("turn", "轮", 56, "center"), ("role", "角色", 66, "center"),
+                             ("sent", "原句", 440, "w")):
+            tv.heading(c, text=txt)
+            tv.column(c, width=w, anchor=a)
+        tv.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+        def _max_turn(g):
+            return max(h["turn"] for v in g["vals"].values() for h in v)
+
+        gdata: dict = {}
+        for (conv, nk), g in sorted(groups.items(),
+                                    key=lambda kv: -_max_turn(kv[1]))[:200]:
+            rivals = " / ".join(sorted(g["vals"].keys()))[:50]
+            tvmap = {v: max(h["turn"] for h in hs) for v, hs in g["vals"].items()}
+            mx = max(tvmap.values())
+            top = sorted(v for v, t in tvmap.items() if t == mx)
+            pid = tv.insert("", "end",
+                            text=f"{(conv or '?')} · {g['key']}（{rivals}）",
+                            open=True)
+            gdata[pid] = (conv, nk, g["key"], top)
+            for val in sorted(g["vals"].keys(), key=lambda v: -tvmap[v]):
+                h0 = max(g["vals"][val], key=lambda h: h["turn"])
+                if val in top:
+                    stt = "同轮·存疑" if len(top) > 1 else "当前值"
+                else:
+                    stt = "旧·可钉砍"
+                tv.insert(pid, "end", values=(g["key"], val, stt, h0["turn"],
+                                              h0.get("role", ""), h0.get("sent", "")))
+        row = ttk.Frame(win)
+        row.pack(pady=8)
+        st_lbl = ttk.Label(row, text="")
+
+        def _pin_latest() -> None:
+            sel = tv.selection()
+            if not sel:
+                st_lbl.configure(text="先点选一个键组（第一层行）")
+                return
+            pid = tv.parent(sel[0]) or sel[0]
+            info = gdata.get(pid)
+            if not info:
+                st_lbl.configure(text="这一行不是键组")
+                return
+            conv, nk, key, top = info
+            if len(top) > 1:
+                st_lbl.configure(
+                    text=f"「{key}」多个值同轮出现，分不出新旧——先人工确认")
+                return
+            cmd = {"conv": conv, "nk": nk, "key": key, "value": top[0],
+                   "status": "pending", "nonce": int(time.time())}
+            try:
+                p = _sess_dir() / "conflict_cmd.json"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(json.dumps(cmd, ensure_ascii=False), encoding="utf-8")
+            except OSError as exc:
+                st_lbl.configure(text=i18n.tf("写命令失败：{e}", e=exc))
+                return
+            st_lbl.configure(text=i18n.tf(
+                "已钉定「{k}」= {v}：下一轮起旧对手句直接砍", k=key, v=top[0]))
+
+        ttk.Button(row, text="钉最新", command=_pin_latest).pack(side="left", padx=6)
+        st_lbl.pack(side="left", padx=8)
+        ttk.Button(row, text="关闭", command=win.destroy).pack(side="left", padx=6)
+
+    def _kpi_update_drill(self) -> None:
+        """3.43：「更新失败」下钻——probe343.jsonl 逐题事件（弃答/更新/终态）。"""
+        p = proxy_dir() / "probe343.jsonl"
+        rows = []
+        if p.exists():
+            for ln in p.read_text(encoding="utf-8",
+                                  errors="replace").splitlines()[-4000:]:
+                try:
+                    rows.append(json.loads(ln))
+                except ValueError:
+                    continue
+        filt = getattr(self, "kpi_conv", None)
+        if filt:
+            rows = [r for r in rows if r.get("conv") == filt]
+        rows = rows[-300:]
+        if not rows:
+            messagebox.showinfo(
+                "更新失败", "还没有弃答/更新/终态判分事件——"
+                "要会话体量过开口线、回问探针问过题才有。")
+            return
+        win = Toplevel(self.root)
+        win.title("更新失败·逐题事件")
+        win.transient(self.root)
+        win.geometry("900x520")
+        box = ttk.Frame(win)
+        box.pack(fill="both", expand=True, padx=12, pady=4)
+        tv = ttk.Treeview(box, columns=("t", "kind", "verdict", "key",
+                                        "old", "new", "q"),
+                          show="headings")
+        for c, txt, w in (("t", "时间", 70), ("kind", "题型", 60),
+                          ("verdict", "判定", 110), ("key", "键", 120),
+                          ("old", "旧值", 110), ("new", "新值", 110),
+                          ("q", "题干/说明", 300)):
+            tv.heading(c, text=txt)
+            tv.column(c, width=w, anchor="w")
+        tv.pack(fill="both", expand=True)
+        VERD = {"abstain": "正确弃答", "confab": "编造", "ok": "答新值",
+                "fail": "答旧值(失败)", "unmerged": "新旧都报",
+                "g": "give up", "u": "uncertain", "c": "confident",
+                "n": "no answer"}
+        KIND = {"ab": "弃答", "up": "更新", "term": "终态"}
+        for r in reversed(rows):
+            tv.insert("", "end", values=(
+                r.get("t", ""), KIND.get(r.get("kind"), r.get("kind", "")),
+                VERD.get(str(r.get("verdict")), r.get("verdict", "")),
+                r.get("key", ""), r.get("old", ""), r.get("new", ""),
+                str(r.get("q", ""))[:60]))
+        ttk.Button(win, text="关闭", command=win.destroy).pack(pady=8)
 
     def _kpi_update_baseline(self) -> None:
         """4.2.0（用户定案）：「更新基线」——弹模型列表，选定按确定，
@@ -5398,6 +5629,29 @@ def _kpi_hit_series(rows: list) -> list:
         qm = int(c.get("qmiss", 0) or 0)
         out.append(qh / (qh + qm) if qh + qm else None)
     return out
+
+
+def _kpi_rate(rows: list, num: tuple, den: tuple) -> list:
+    """3.43：cold 累计计数换算比率曲线；分母 0 处=None（poly 断线，不画假 0）。"""
+    out = []
+    for r in rows:
+        c = r.get("cold") or {}
+        n = sum(int(c.get(k, 0) or 0) for k in num)
+        d = sum(int(c.get(k, 0) or 0) for k in den)
+        out.append(n / d if d else None)
+    return out
+
+
+def _kpi_tail_rise(series: list) -> int:
+    """3.43：末端连续上升段数——累计比率连升=最近问的题里该态占多。"""
+    vals = [v for v in series if v is not None]
+    n = 0
+    for i in range(len(vals) - 1, 0, -1):
+        if vals[i] > vals[i - 1]:
+            n += 1
+        else:
+            break
+    return n
 
 
 def _kpi_tail_below(series: list, base: float) -> int:

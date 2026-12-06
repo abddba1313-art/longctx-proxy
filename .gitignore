@@ -28,6 +28,9 @@ cache/
 exports/
 chat_archive/
 kpi.jsonl*
+conflicts.jsonl
+probe343.jsonl
+boilerplate.json
 proxy.log
 proxy-stats.json
 gui.lock
