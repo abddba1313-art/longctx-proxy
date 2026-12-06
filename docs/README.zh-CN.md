@@ -232,7 +232,7 @@ python test_v2_units.py
 | GAIR ContextRot，arXiv 2606.29718 | 终态四分类：放弃 / 不确定 / 确定 / 无回答（3.43） |
 | arXiv 2611.04169 | 同键不同值对手句是长上下文掉分主因；冲突源扫描（3.42） |
 | REMORY，arXiv 2610.11287 | 回注后第一动作的配对裁判协议（`first_action_eval.py`） |
-| LLMLingva-2 | 确定性保真回填的 force-reserve 思路 |
+| LLMLingua-2 | 确定性保真回填的 force-reserve 思路 |
 
 循环护栏（3.48 / 3.49）**不是**论文方法：它是对本地 35B 级模型解码循环的工程应对，不冒充研究结论。
 
