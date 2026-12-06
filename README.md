@@ -31,6 +31,30 @@ A 35B-class model running locally (we use **qwen4-35b-a3b on llama.cpp**) tends 
 
 Both layers are deterministic, add no model calls of their own, and are no-ops on normal traffic.
 
+### Switches, and how to verify it actually fired
+
+Both layers are on by default. Every knob is an environment variable:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROXY_LOOP_GUARD` | `1` | In-response guard master switch; `0` restores pass-through |
+| `PROXY_LOOP_RETRIES` | `1` | How many times a looping response is dropped and regenerated |
+| `PROXY_LOOP_WARMUP` | `600` | Warm-up window, in characters |
+| `PROXY_LOOP_WARMUP_S` | `2.5` | Warm-up window, in seconds — whichever limit comes first releases the stream |
+| `PROXY_LOOP_TOOL_GUARD` | `1` | Cross-turn tool-call guard master switch |
+| `PROXY_LOOP_TOOL_NOTE_AT` | `3` | Identical call #N that appends the "try another approach" note |
+| `PROXY_LOOP_TOOL_HARD_AT` | `5` | Identical call #N that switches to the hard stop |
+
+Verification is a log line, not a claim. When the guard intervenes the proxy writes one of these (logs are in Chinese):
+
+```
+[/v1/chat/completions] 循环护栏：24 字重复 5 次，丢弃并重发（剩 0 次）
+[/v1/chat/completions] 循环护栏：24 字重复 6 次，已放行内容无法回收，直接掐断
+[8b417c46] 工具循环：Bash 已连续 4 次，下轮注入提醒
+```
+
+No such line on traffic you know loops? Either the guard is off, or the repetition was not strict. It only fires on exact periodic repetition — that is deliberate, a false positive would truncate a correct answer.
+
 ## Features
 
 **Compression**
@@ -134,6 +158,17 @@ Same machine, same daily usage - three models, three very different baselines:
 ![baseline swift-1.5](docs/baseline-swift-15.png)
 
 A 2.5x spread between models on identical usage is exactly why you measure first: task splitting, compression timing and model choice should follow your own curves, not a generic benchmark.
+
+**Full-history echo rate (2026-12-06, every turn recorded in `kpi.jsonl`, anchor-weighted):**
+
+| Model | Anchors | Echoed | Echo rate | Turns |
+|---|---|---|---|---|
+| qwen4-35b-a3b-q4km | 6,228 | 98 | **1.6%** | 269 |
+| qwen4-max-preview | 4,934 | 330 | 6.7% | 264 |
+| qwen3.8-flash | 2,577 | 183 | 7.1% | 218 |
+| swift-1.5-iq3_xxs | 1,907 | 181 | 9.5% | 327 |
+
+Different measure from the table above — that one is the 2026-12-03 GUI sample, this one is every recorded turn up to 2026-12-06 — so do not read the two side by side. The row that matters here is the first: qwen4-35b-a3b ran 269 turns of real agent traffic through the proxy, and what it produces when it fails is verbatim periodic repetition in the output stream. That is a decoding failure, caught at the stream, not something a better prompt fixes.
 
 ## Quick start (Windows)
 
