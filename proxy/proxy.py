@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.51-dev"
+PROXY_VERSION = "3.52-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -317,6 +317,8 @@ LOOP_TOOL_HARD_AT = int(_env("PROXY_LOOP_TOOL_HARD_AT", "5"))   # 第 5 次起�
 _LOOP_MEM: dict[str, dict] = {}
 _LOOP_LOCK = threading.Lock()
 _LOOP_MEM_MAX = 200
+# 3.52：护栏生效证据。GUI 读 /proxy/stats 显示，用户不用翻日志。
+_LOOP_STATS = {"retry": 0, "cut": 0, "tool_note": 0, "tool_hard": 0}
 
 
 def _tool_call_sigs(tap) -> list[str]:
@@ -337,7 +339,8 @@ def _tool_call_sigs(tap) -> list[str]:
 
 def tool_loop_note(ckey: str, tap) -> str:
     """记本轮的工具体签名；连续重复时给下一次请求准备提醒文本。"""
-    if not (LOOP_TOOL_GUARD and ckey and tap is not None):
+    cfg = loop_cfg()
+    if not (cfg["tool_guard"] and ckey and tap is not None):
         return ""
     sig = ",".join(_tool_call_sigs(tap))
     with _LOOP_LOCK:
@@ -357,21 +360,23 @@ def tool_loop_note(ckey: str, tap) -> str:
         else:
             st.update(sig=sig, n=1, note="")
         n = st["n"]
-        if n >= LOOP_TOOL_HARD_AT:
+        if n >= cfg["hard_at"]:
             st["note"] = (
                 f"[longctx:loop-break] 你已经连续 {n} 次发起完全相同的工具调用，"
                 "结果没有任何变化。立刻停止继续调用工具，直接向用户说明卡在哪里、"
                 "缺什么信息才能继续，不要再用同一条命令碰运气。")
-        elif n >= LOOP_TOOL_NOTE_AT:
+            _LOOP_STATS["tool_hard"] += 1
+        elif n >= cfg["note_at"]:
             st["note"] = (
                 f"[longctx:loop-break] 你已经连续 {n} 次发起完全相同的工具调用，"
                 "结果没有变化。换一种方法，或停下说明卡在哪里；不要重复同一条命令。")
+            _LOOP_STATS["tool_note"] += 1
         return st["note"]
 
 
 def take_tool_loop_note(ckey: str) -> str:
     """取走本次请求要注入的 loop-break 提醒（空=没卡住）。"""
-    if not (LOOP_TOOL_GUARD and ckey):
+    if not (loop_cfg()["tool_guard"] and ckey):
         return ""
     with _LOOP_LOCK:
         return str((_LOOP_MEM.get(ckey) or {}).get("note") or "")
@@ -5278,6 +5283,46 @@ def routing_conf() -> dict:
     return _ROUTING_STATE["conf"]
 
 
+_LOOP_DEFAULTS = {
+    "guard": LOOP_GUARD, "retries": LOOP_RETRIES,
+    "warmup": LOOP_WARMUP_CHARS, "warmup_s": LOOP_WARMUP_S,
+    "tool_guard": LOOP_TOOL_GUARD,
+    "note_at": LOOP_TOOL_NOTE_AT, "hard_at": LOOP_TOOL_HARD_AT,
+}
+
+
+def loop_cfg() -> dict:
+    """3.52 循环护栏开关：routing.json 的 loop_guard 段覆盖环境变量默认值。
+
+    和采样接管同一套控制面——GUI 保存即生效，不重启 8082；环境变量仍是
+    默认值和兜底（没 GUI 时照样能配）。坏值一律回落默认，不拦请求。
+    """
+    cfg = dict(_LOOP_DEFAULTS)
+    lg = routing_conf().get("loop_guard")
+    if isinstance(lg, dict):
+        for k in ("guard", "tool_guard"):
+            if isinstance(lg.get(k), bool):
+                cfg[k] = lg[k]
+        for k, lo, hi, integer in (("retries", 0, 5, True),
+                                   ("warmup", 0, 8000, True),
+                                   ("warmup_s", 0.0, 30.0, False),
+                                   ("note_at", 2, 20, True),
+                                   ("hard_at", 2, 50, True)):
+            v = lg.get(k)
+            if v is None or v == "" or isinstance(v, bool):
+                continue
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                continue
+            if lo <= f <= hi:
+                cfg[k] = int(f) if integer else f
+    # 叫停必须在提醒之后，否则"叫停"会被"提醒"抢先吞掉。
+    if cfg["hard_at"] <= cfg["note_at"]:
+        cfg["hard_at"] = cfg["note_at"] + 1
+    return cfg
+
+
 def _routing_task_request(body: dict, upstream_url: str | None = None) -> bool:
     """接管只碰发往本地引擎的任务请求——与思考闸同一作用域：压缩请求自己的
     参数、monitor 直通的本分、云端不认的字段，三者都不碰。upstream_url 传
@@ -5578,11 +5623,15 @@ class Handler(BaseHTTPRequestHandler):
         is_chat = (method == "POST"
                    and path.split("?")[0] in ("/v1/chat/completions",
                                               "/chat/completions"))
-        loop_tap = _AnswerTap(include_reasoning=True) if (LOOP_GUARD and is_chat) else None
+        # 3.52：护栏参数本轮开头取一次（routing.json 有 mtime 缓存，省得每个
+        # 块都 stat 一次），中途改配置下一轮生效。
+        lgcfg = loop_cfg()
+        loop_tap = (_AnswerTap(include_reasoning=True)
+                    if (lgcfg["guard"] and is_chat) else None)
         pending = bytearray()
         flushed = loop_tap is None
         warm_t0 = None        # 首个正文块到达时刻：预热窗的时间上限从这里算
-        retries_left = LOOP_RETRIES if loop_tap is not None else 0
+        retries_left = lgcfg["retries"] if loop_tap is not None else 0
         aborted = False       # 发送策略打断：不发终止块（保持停止键语义）
         loop_done = False     # 循环护栏掐断：发终止块，客户端正常收尾
         try:
@@ -5626,10 +5675,12 @@ class Handler(BaseHTTPRequestHandler):
                             if retries_left <= 0:
                                 log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
                                     "丢弃未放行内容并结束")
+                                _LOOP_STATS["cut"] += 1
                                 pending.clear()
                                 loop_done = True
                                 break
                             retries_left -= 1
+                            _LOOP_STATS["retry"] += 1
                             log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
                                 f"丢弃并重发（剩 {retries_left} 次）")
                             for _c in (resp, conn):
@@ -5664,6 +5715,7 @@ class Handler(BaseHTTPRequestHandler):
                         # 放行过正文：收不回来，只掐断
                         log(f"  [{path}] 循环护栏：{cyc} 字重复 {times} 次，"
                             "已放行内容无法回收，直接掐断")
+                        _LOOP_STATS["cut"] += 1
                         loop_done = True
                         break
                 if flushed:
@@ -5675,8 +5727,8 @@ class Handler(BaseHTTPRequestHandler):
                     pending += chunk
                     # 预热窗内没循环才放行，之后实时流式。
                     # 字数或时间任一到期就放行：不能为了抓循环把正常回答憋住。
-                    if (len(loop_tap.text) >= LOOP_WARMUP_CHARS
-                            or time.monotonic() - warm_t0 >= LOOP_WARMUP_S):
+                    if (len(loop_tap.text) >= lgcfg["warmup"]
+                            or time.monotonic() - warm_t0 >= lgcfg["warmup_s"]):
                         if pending:
                             self.wfile.write(b"%x\r\n%s\r\n" % (len(pending), bytes(pending)))
                             self.wfile.flush()
@@ -5692,7 +5744,7 @@ class Handler(BaseHTTPRequestHandler):
                 usage_sink["text"] = tap.finish() if tap is not None else ""
             # 3.49：跨轮工具调用循环记账。用 loop_tap 优先（它一定在），
             # 没有就退回 usage 的 tap；两者都攒 tool_calls。
-            if conv and LOOP_TOOL_GUARD:
+            if conv and loop_cfg()["tool_guard"]:
                 _t = loop_tap or tap
                 _note = tool_loop_note(conv, _t)
                 if _note and _t is not None:
@@ -5729,6 +5781,7 @@ class Handler(BaseHTTPRequestHandler):
                     "summary_max_tokens": SUMMARY_MAX_TOKENS,
                     "local_llm": LOCAL_LLM, "cache_dir": str(CACHE_DIR),
                     "cached": len(_mem_cache),
+                    "loop_guard": dict(loop_cfg(), count=dict(_LOOP_STATS)),
                     "turn_delta": snapshot,
                 }, ensure_ascii=False).encode()
                 self._send(200, body)
