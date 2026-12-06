@@ -37,7 +37,7 @@ longctx-proxy 就是围绕这两点造的：
 - 检查点状态引擎：从历史里抽取目标 / 规则 / 事实 / 待办，压成一个紧凑状态块；过滤 harness 与系统注入的噪声；识别用户纠正（"不是 A，是 B"）与目标漂移。
 - 动态压缩比，密度自适应区间（限幅 0.50–0.75；区间塌缩成固定值时界面如实说明）。
 - 热层保护：最近的消息与被钉住的事实绝不压缩。
-- 确定性保真回填：URL、文件路径、版本号、IP、邮箱、编号、数字用正则从原文抽出、回填进摘要（借鉴 LLMLingua-2 的 force-reserve 思路）；token 边界切割修复。
+- 确定性保真回填：URL、文件路径、版本号、IP、邮箱、编号、数字用正则从原文抽出、回填进摘要（借鉴 [LLMLingua-2](https://arxiv.org/abs/2403.12968) 的 force-reserve 思路）；token 边界切割修复。
 - 证据折叠：工具结果被丢弃前，先把它的证据行折进检查点。
 - 任务模式（自动 / 表格 / 法律工程 / 关闭）：代码块、表格、条款在需要时整块原样保留。
 - 并行 map-reduce 摘要，按提供方控并发；已压历史再次变长时可重压。
@@ -227,12 +227,12 @@ python test_v2_units.py
 
 | 依据 | 用在哪 |
 |---|---|
-| Anthropic《The components of agent memory》（2026） | 事实出处与易变性（3.47）、注入层克制、注入文本与记忆投毒防护（3.50 / 3.51） |
-| LongMemEval，arXiv 2410.10813 | 弃答题、知识更新回问题型（3.43） |
-| GAIR ContextRot，arXiv 2606.29718 | 终态四分类：放弃 / 不确定 / 确定 / 无回答（3.43） |
-| arXiv 2611.04169 | 同键不同值对手句是长上下文掉分主因；冲突源扫描（3.42） |
-| REMORY，arXiv 2610.11287 | 回注后第一动作的配对裁判协议（`first_action_eval.py`） |
-| LLMLingua-2 | 确定性保真回填的 force-reserve 思路 |
+| Anthropic[《The components of agent memory》](https://www.anthropic.com/research/components-of-agent-memory)（2026） | 事实出处与易变性（3.47）、注入层克制、注入文本与记忆投毒防护（3.50 / 3.51） |
+| LongMemEval，[arXiv 2410.10813](https://arxiv.org/abs/2410.10813) | 弃答题、知识更新回问题型（3.43） |
+| GAIR ContextRot，[arXiv 2606.29718](https://arxiv.org/abs/2606.29718) | 终态四分类：放弃 / 不确定 / 确定 / 无回答（3.43） |
+| [arXiv 2611.04169](https://arxiv.org/abs/2611.04169) | 同键不同值对手句是长上下文掉分主因；冲突源扫描（3.42） |
+| REMORY，[arXiv 2610.11287](https://arxiv.org/abs/2610.11287) | 回注后第一动作的配对裁判协议（`first_action_eval.py`） |
+| [LLMLingua-2](https://arxiv.org/abs/2403.12968) | 确定性保真回填的 force-reserve 思路 |
 
 循环护栏（3.48 / 3.49）**不是**论文方法：它是对本地 35B 级模型解码循环的工程应对，不冒充研究结论。
 
