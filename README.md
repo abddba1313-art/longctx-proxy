@@ -295,3 +295,12 @@ The loop breaker (3.48 / 3.49) is **not** paper-derived. It is an engineering re
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+---
+
+## More from this account
+
+- **[qwen4-7900xt-strata-tuning](https://github.com/abddba1313-art/qwen4-7900xt-strata-tuning)** — Strata tuning for Qwen4-35B-A3B on a single RX 7900 XT: **4,733 tok/s at 47K prefill**, 178.9 tok/s decode, per-kernel golden tests, 20 sections of wins and dead ends
+- **[longctx-proxy](https://github.com/abddba1313-art/longctx-proxy)** — Long-context task monitoring: measure what the model actually remembers before compressing anything
+- **[ImeBridge](https://github.com/abddba1313-art/ImeBridge)** — Offline type-to-translate bridge for Windows: single exe + GGUF, no Ollama
+- **[Strata-1](https://github.com/abddba1313-art/Strata-1)** — Qwen3.8-Flash-Next on consumer hardware: one-click Windows / Linux install, local endpoints
