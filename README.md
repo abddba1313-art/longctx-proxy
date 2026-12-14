@@ -4,6 +4,8 @@
 
 **Long-context task monitoring for OpenAI-compatible clients - measure what your model actually remembers. Cache-aware compression comes with it.**
 
+> **Not another offline needle benchmark — a live proxy that plots what your model actually remembers.**
+
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
 GUI 5.1.6 · proxy 3.51 · Python 3.10+ · Windows-first · Apache-2.0
