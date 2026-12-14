@@ -8,7 +8,7 @@
 
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
-GUI 5.1.6 · proxy 3.51 · Python 3.10+ · Windows-first · Apache-2.0
+GUI 5.1.8 · proxy 3.52 · Python 3.10+ · Windows-first · Apache-2.0
 
 ---
 
@@ -35,7 +35,9 @@ Both layers are deterministic, add no model calls of their own, and are no-ops o
 
 ### Switches, and how to verify it actually fired
 
-Both layers are on by default. In the GUI they are the **循环护栏** row of the routing panel: two checkboxes, five number boxes, a **自检** button and a live intervention count. Saving writes `routing.json`, which the proxy re-reads on every request — **no restart, no environment variables**.
+The GUI is bilingual (简体中文 / English — the toggle button shows the language you will switch to).
+
+Both layers are on by default. In the GUI they are the **Loop guard (循环护栏)** row of the routing panel: two checkboxes, five number boxes, a **Self-test (自检)** button and a live intervention count. Saving writes `routing.json`, which the proxy re-reads on every request — **no restart, no environment variables**.
 
 If you run the proxy by hand, the same seven knobs are environment variables (the GUI values win when both are present):
 
@@ -104,7 +106,7 @@ No such line on traffic you know loops? Either the guard is off, or the repetiti
 - i18n: Chinese / English UI.
 
 **Engineering**
-- 1023 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
+- 1052 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
 - Stress-tested at 320k / 600k token windows.
 - Backoff & throttle handling for 429/5xx; per-request dump pairs for auditing.
 
@@ -254,7 +256,7 @@ The proxy imports the same package for its digest pipeline — keep `engine/src`
 python test_v2_units.py
 ```
 
-1023 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
+1052 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
 
 ## Configuration knobs (excerpt)
 

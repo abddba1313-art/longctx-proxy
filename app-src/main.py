@@ -58,7 +58,7 @@ messagebox = _TranslatingBox()
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8082
 DEFAULT_LISTEN = f"{LISTEN_HOST}:{LISTEN_PORT}"
-APP_VERSION = "5.1.7"
+APP_VERSION = "5.1.8"
 DEFAULT_THRESHOLD = 14000
 DEFAULT_RATIO = 0.50  # v2.0 实测最佳中心值；自适应区间为 ±0.10
 # 格子限幅 0.50~0.75：超过 0.75 时 proxy.py 的 DENSITY_MIN 会大于 DENSITY_MAX，
@@ -452,11 +452,11 @@ def ctx_live_text(stats: dict) -> str:
     # 3.18：路由监控档在实况条挂直通标记与超阈计数（只提示，不拦截）。
     if stats.get("task_mode") == "monitor":
         mon = stats.get("monitor") or {}
-        text += f" · 路由监控直通 {int(mon.get('reqs') or 0)} 次"
+        text += i18n.tf(" · 路由监控直通 {n} 次", n=int(mon.get('reqs') or 0))
         if int(mon.get("over") or 0):
-            text += f"（超阈 {int(mon['over'])} 次，未拦截）"
+            text += i18n.tf("（超阈 {n} 次，未拦截）", n=int(mon["over"]))
     elif stats.get("task_mode") == "record":
-        text += " · 调制监测：原文直通，台账全速"
+        text += i18n.t(" · 调制监测：原文直通，台账全速")
     return text
 
 
@@ -478,7 +478,7 @@ def ctx_rows(stats: dict) -> list[tuple]:
         if isinstance(anch, dict) and anch.get("total"):
             cell = f"{anch['echoed']}/{anch['total']}"
             if anch.get("followed"):
-                cell += f" 默{anch['followed']}"
+                cell += i18n.tf(" 默{n}", n=anch['followed'])
         else:
             cell = "—"
         out.append((str(c.get("key", ""))[:8], _fmt_tok(c.get("body")),
@@ -809,17 +809,17 @@ def parse_listen(addr: str) -> tuple[str, int]:
         text = text[len("https://"):]
     text = text.rstrip("/")
     if text.count(":") != 1:
-        raise ValueError("格式应为 IP:端口，例如 127.0.0.1:8082")
+        raise ValueError(i18n.t("格式应为 IP:端口，例如 127.0.0.1:8082"))
     host, port_text = text.rsplit(":", 1)
     host = host.strip()
     if not host:
-        raise ValueError("服务 IP 不能为空")
+        raise ValueError(i18n.t("服务 IP 不能为空"))
     try:
         port = int(port_text.strip())
     except ValueError:
-        raise ValueError("服务端口必须是数字") from None
+        raise ValueError(i18n.t("服务端口必须是数字")) from None
     if not 1 <= port <= 65535:
-        raise ValueError("服务端口需在 1-65535 之间")
+        raise ValueError(i18n.t("服务端口需在 1-65535 之间"))
     return host, port
 
 
@@ -1381,6 +1381,23 @@ class App:
         self._refresh_task_mode_lang()
         self._update_recompact_hint()
         self._update_lazy_hint()
+        # 5.1.8：动态状态行/摘要也跟随语言重画（此前只在建界面时按当时语言算过）
+        for fn in (getattr(self, "_refresh_loop_hint", None),
+                   getattr(self, "_refresh_routing_hint", None),
+                   getattr(self, "_update_ratio_hint", None),
+                   getattr(self, "_update_auto_summary", None),
+                   getattr(self, "_sync_local_threshold", None),
+                   getattr(self, "_sync_effective_ctx", None)):
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    pass
+        if getattr(self, "current_index", None) is not None and hasattr(self, "v_profile_threshold"):
+            try:
+                self._sync_profile_display(self.profiles[self.current_index])
+            except Exception:
+                pass
         # 结果框还停在占位提示时才重画；一旦算过就是中文正文，不动（见 R29 范围）
         for box_attr, ph_attr, flag_attr in (
                 ("advice_text", "_advice_placeholder", "_advice_is_placeholder"),
@@ -1474,9 +1491,9 @@ class App:
         """
         rc = load_routing().get("loop_guard")
         lg = rc if isinstance(rc, dict) else {}
-        on = ("单轮" if lg.get("guard", True) else "单轮关") + \
-             ("·跨轮" if lg.get("tool_guard", True) else "·跨轮关")
-        text = f"已保存：{on}"
+        on = (i18n.t("单轮") if lg.get("guard", True) else i18n.t("单轮关")) + \
+             (i18n.t("·跨轮") if lg.get("tool_guard", True) else i18n.t("·跨轮关"))
+        text = i18n.tf("已保存：{on}", on=on)
         if net:
             host, port = getattr(self, "_active_listen", (LISTEN_HOST, LISTEN_PORT))
             try:
@@ -1484,28 +1501,27 @@ class App:
                         f"http://{host}:{port}/proxy/stats", timeout=1.5) as r:
                     d = json.loads(r.read().decode("utf-8"))
                 c = (d.get("loop_guard") or {}).get("count") or {}
-                text += (f" · 代理已介入：重发 {int(c.get('retry') or 0)} 次"
-                         f" / 掐断 {int(c.get('cut') or 0)} 次"
-                         f" / 工具提醒 {int(c.get('tool_note') or 0)} 次"
-                         f" / 工具叫停 {int(c.get('tool_hard') or 0)} 次")
+                text += i18n.tf(
+                    " · 代理已介入：重发 {r} 次 / 掐断 {c} 次 / 工具提醒 {t} 次 / 工具叫停 {h} 次",
+                    r=int(c.get('retry') or 0), c=int(c.get('cut') or 0),
+                    t=int(c.get('tool_note') or 0), h=int(c.get('tool_hard') or 0))
             except Exception:
-                text += " · 代理未运行，读不到介入计数"
+                text += i18n.t(" · 代理未运行，读不到介入计数")
         if hasattr(self, "lbl_lg"):
             self.lbl_lg.configure(text=text)
 
     def _refresh_routing_hint(self) -> None:
         rc = load_routing()
         if not rc:
-            self.lbl_rt.configure(text="未保存过：全部透传（旧行为）")
+            self.lbl_rt.configure(text=i18n.t("未保存过：全部透传（旧行为）"))
             return
-        p = {"passthrough": "跟随", "wait": "等待",
-             "interrupt": "打断"}.get(str(rc.get("send_policy")), "跟随")
-        self.lbl_rt.configure(
-            text="接管" + ("开" if rc.get("takeover") else "关")
-                 + f" · 策略{p}"
-                 + (" · 思考隐藏" if rc.get("hide_thinking") else "")
-                 + (" · 存档中" if rc.get("chat_archive") else "")
-                 + " · 即时生效")
+        p = i18n.t({"passthrough": "跟随", "wait": "等待",
+                    "interrupt": "打断"}.get(str(rc.get("send_policy")), "跟随"))
+        self.lbl_rt.configure(text=i18n.tf(
+            "接管{state} · 策略{p}{hide}{arch} · 即时生效",
+            state=i18n.t("开" if rc.get("takeover") else "关"), p=p,
+            hide=i18n.t(" · 思考隐藏") if rc.get("hide_thinking") else "",
+            arch=i18n.t(" · 存档中") if rc.get("chat_archive") else ""))
 
     def _ensure_model_pricing(self) -> None:
         """每条压缩/云端模型各带一份价目。
@@ -2697,10 +2713,10 @@ class App:
         conc = int(r.get("concurrency") or 1)
         bench = int(r.get("bench_concurrency") or 0)
         if chunks <= 1:
-            return "稳态1段/单路"
+            return i18n.t("稳态1段/单路")
         if r.get("comp_decode_agg", 0) > 0 and bench > 0:
-            return f"稳态{chunks}段/{min(chunks, conc)}路合计"
-        return f"稳态{chunks}段/{conc}路线性"
+            return i18n.tf("稳态{c}段/{l}路合计", c=chunks, l=min(chunks, conc))
+        return i18n.tf("稳态{c}段/{l}路线性", c=chunks, l=conc)
 
     def _bulk_text(self, r: dict) -> str:
         """首压/多段的墙钟，明确按单路还是按实测合计算。"""
@@ -2708,43 +2724,45 @@ class App:
             return "—"
         chunks = int(r.get("first_chunks") or 1)
         if chunks <= 1:
-            return "只有 1 段，按单路"
+            return i18n.t("只有 1 段，按单路")
         if int(r.get("concurrency") or 1) <= 1:
-            mode = "单路"
+            mode = i18n.t("单路")
         elif r.get("comp_decode_agg", 0) > 0:
-            mode = f"{min(chunks, int(r['concurrency']))} 路合计"
+            mode = i18n.tf("{l} 路合计", l=min(chunks, int(r['concurrency'])))
         else:
-            mode = f"{r['concurrency']} 路线性"
+            mode = i18n.tf("{l} 路线性", l=r['concurrency'])
         ft = r.get("first_threshold_n")
-        ft_txt = f"{ft:,.0f}" if ft else "无"
-        return (f"{chunks} 段 / {r['first_waves']} 波，"
-                f"{r['first_wall']:.1f}s（{mode}）；打平 {ft_txt}")
+        ft_txt = f"{ft:,.0f}" if ft else i18n.t("无")
+        return i18n.tf("{c} 段 / {w} 波，{t}s（{mode}）；打平 {ft}",
+                       c=chunks, w=r['first_waves'], t=f"{r['first_wall']:.1f}",
+                       mode=mode, ft=ft_txt)
 
     def _show_local_threshold(self, r: dict) -> None:
         self.v_bulk_threshold.set(self._bulk_text(r))
         if not r.get("ok"):
-            self.v_local_threshold.set(r.get("reason", "无法计算"))
-            self.v_calc_mode.set("计算口径：—")
+            reason = r.get("reason", "无法计算")
+            self.v_local_threshold.set(i18n.t(reason) if reason in i18n.TR else reason)
+            self.v_calc_mode.set(i18n.t("计算口径：—"))
         elif r.get("threshold_n") is None or r.get("saved", 0) <= 0:
-            self.v_local_threshold.set("按当前速度不划算，无建议阈值")
-            self.v_calc_mode.set("计算口径：—")
+            self.v_local_threshold.set(i18n.t("按当前速度不划算，无建议阈值"))
+            self.v_calc_mode.set(i18n.t("计算口径：—"))
         else:
             mode = self._calc_mode_text(r)
-            self.v_local_threshold.set(
-                f"{r['threshold_total']:,}（总正文·{mode}）  "
-                f"纯历史 {r['threshold_history']:,}  "
-                f"目标正文 {r['target_msg']:,}")
+            self.v_local_threshold.set(i18n.tf(
+                "{total}（总正文·{mode}）  纯历史 {history}  目标正文 {target}",
+                total=f"{r['threshold_total']:,}", mode=mode,
+                history=f"{r['threshold_history']:,}", target=f"{r['target_msg']:,}"))
             if r.get("comp_decode_agg", 0) > 0:
                 if r["turn_chunks"] == 1 and r["first_chunks"] > 1:
-                    self.v_calc_mode.set(
-                        f"计算口径：阈值按单路；首压 {r['first_chunks']} 段"
-                        f"按 {r['bench_concurrency']} 路实测合计")
+                    self.v_calc_mode.set(i18n.tf(
+                        "计算口径：阈值按单路；首压 {c} 段按 {b} 路实测合计",
+                        c=r['first_chunks'], b=r['bench_concurrency']))
                 else:
-                    self.v_calc_mode.set(
-                        f"计算口径：按 {r['bench_concurrency']} 路实测合计折算")
+                    self.v_calc_mode.set(i18n.tf(
+                        "计算口径：按 {b} 路实测合计折算", b=r['bench_concurrency']))
             else:
-                self.v_calc_mode.set(
-                    f"计算口径：未测并发合计，按 {r['concurrency']} 路线性放大")
+                self.v_calc_mode.set(i18n.tf(
+                    "计算口径：未测并发合计，按 {l} 路线性放大", l=r['concurrency']))
 
     def _current_windows(self) -> tuple:
         now = time.localtime()
@@ -2761,11 +2779,12 @@ class App:
         _, cw = self._current_windows()
         if cw:
             now = time.localtime()
-            self.v_current_period.set(
-                f"{cw.get('start')}-{cw.get('end')}  "
-                f"（系统时间 {now.tm_hour:02d}:{now.tm_min:02d}）")
+            self.v_current_period.set(i18n.tf(
+                "{start}-{end}  （系统时间 {now}）",
+                start=cw.get('start'), end=cw.get('end'),
+                now=f"{now.tm_hour:02d}:{now.tm_min:02d}"))
         else:
-            self.v_current_period.set("当前时间不在压缩模型价目表内")
+            self.v_current_period.set(i18n.t("当前时间不在压缩模型价目表内"))
 
     def _on_period_change(self) -> None:
         """系统时间跨过价目边界：按新时段重算并刷新界面。"""
@@ -2805,13 +2824,13 @@ class App:
     def _apply_local(self) -> None:
         result = self._compute_local()
         if not result.get("ok"):
-            messagebox.showwarning("本地模型", result.get("reason", "无法计算"))
+            messagebox.showwarning("本地模型", i18n.t(result.get("reason", "无法计算")))
             return
         if result["threshold_n"] is None or result["saved"] <= 0:
             messagebox.showwarning(
                 "本地模型",
-                "按当前速度，压缩在时间上不划算，没有可用的触发阈值。\n"
-                "把压缩模型的生成速度填成实际值再看，或不要开压缩。")
+                i18n.t("按当前速度，压缩在时间上不划算，没有可用的触发阈值。\n"
+                       "把压缩模型的生成速度填成实际值再看，或不要开压缩。"))
             return
         if self.current_index is None:
             return
@@ -2835,10 +2854,10 @@ class App:
     def _apply_advice(self) -> None:
         result = self._compute_advice()
         if not result.get("ok"):
-            messagebox.showwarning("成本建议", result.get("reason", "无法计算"))
+            messagebox.showwarning("成本建议", i18n.t(result.get("reason", "无法计算")))
             return
         if result["threshold_total"] is None:
-            messagebox.showwarning("成本建议", "按当前价格压缩永远不划算，没有可用的阈值。")
+            messagebox.showwarning("成本建议", i18n.t("按当前价格压缩永远不划算，没有可用的阈值。"))
             return
         if self.current_index is None:
             return
@@ -2879,12 +2898,13 @@ class App:
     def _read_delta(self) -> None:
         stats = proxy_stats()
         if not stats.get("samples"):
-            self.lbl_delta_hint.configure(text="还没有统计数据（代理没跑过长对话）")
+            self.lbl_delta_hint.configure(text=i18n.t("还没有统计数据（代理没跑过长对话）"))
             return
         self.v_delta.set(int(stats.get("delta_avg") or 0))
-        self.lbl_delta_hint.configure(
-            text=f"样本 {stats.get('samples')}，中位 {stats.get('delta_median')}，"
-                 f"更新 {stats.get('updated', '')}")
+        self.lbl_delta_hint.configure(text=i18n.tf(
+            "样本 {samples}，中位 {m}，更新 {u}",
+            samples=stats.get('samples'), m=stats.get('delta_median'),
+            u=stats.get('updated', '')))
 
     # ---- 列表/表单联动
     @staticmethod
@@ -2893,8 +2913,8 @@ class App:
             th = int(p.get("threshold") or 0)
         except (TypeError, ValueError):
             th = 0
-        url = ("(本地 127.0.0.1:8080)" if p.get("local")
-               else (p["base_url"] or "(空)"))
+        url = (i18n.t("(本地 127.0.0.1:8080)") if p.get("local")
+               else (p["base_url"] or i18n.t("(空)")))
         return (p["name"], p["concurrency"], f"{th:,}", url)
 
     @staticmethod
@@ -2912,18 +2932,19 @@ class App:
             return
         v = max(RATIO_MIN, min(RATIO_MAX, v))
         if self._ratio_is_dynamic():
-            self.lbl_ratio_name.configure(text="动态压缩比")
+            self.lbl_ratio_name.configure(text=i18n.t("动态压缩比"))
             lo, hi = ratio_band(v)
             dlo, dhi = ratio_band(DEFAULT_RATIO)
-            band = (f"区间塌缩为固定值 {hi:.2f}" if lo >= hi
-                    else f"实际区间 {lo:.2f}~{hi:.2f}")
-            self.lbl_ratio_hint.configure(
-                text=(f"默认 {DEFAULT_RATIO:.2f}，±0.10（{dlo:.2f}~{dhi:.2f}）；"
-                      f"当前 {v:.2f} = 保留 {v * 100:.0f}% 正文，{band}"))
+            band = (i18n.tf("区间塌缩为固定值 {hi}", hi=f"{hi:.2f}") if lo >= hi
+                    else i18n.tf("实际区间 {lo}~{hi}", lo=f"{lo:.2f}", hi=f"{hi:.2f}"))
+            self.lbl_ratio_hint.configure(text=i18n.tf(
+                "默认 {d}，±0.10（{dlo}~{dhi}）；当前 {v} = 保留 {pct}% 正文，{band}",
+                d=f"{DEFAULT_RATIO:.2f}", dlo=f"{dlo:.2f}", dhi=f"{dhi:.2f}",
+                v=f"{v:.2f}", pct=f"{v * 100:.0f}", band=band))
         else:
-            self.lbl_ratio_name.configure(text="压缩比")
-            self.lbl_ratio_hint.configure(
-                text=f"{v:.2f} = 保留 {v * 100:.0f}% 正文（固定比例）")
+            self.lbl_ratio_name.configure(text=i18n.t("压缩比"))
+            self.lbl_ratio_hint.configure(text=i18n.tf(
+                "{v} = 保留 {pct}% 正文（固定比例）", v=f"{v:.2f}", pct=f"{v * 100:.0f}"))
 
     def _active_work_window(self) -> int:
         """当前生效的“建议上下文区间”：任务模型优先，其次主配置。"""
@@ -3128,8 +3149,9 @@ class App:
                 if w is not None:
                     w.configure(state="disabled")
             name = t.get("name") or t.get("model") or "未命名"
-            self.v_ctx_source.set(
-                f"当前生效：来自任务模型「{name}」；改这里请到左侧任务模型列表")
+            self.v_ctx_source.set(i18n.tf(
+                "当前生效：来自任务模型「{name}」；改这里请到左侧任务模型列表",
+                name=name))
         else:
             self._effective_from_target = False
             for w in (getattr(self, "spin_model_ctx", None),
@@ -3148,8 +3170,8 @@ class App:
                     pass
                 finally:
                     self._loading_form = False
-            self.v_ctx_source.set(
-                "当前生效：本配置；任务模型启用后会自动切到任务模型的值")
+            self.v_ctx_source.set(i18n.t(
+                "当前生效：本配置；任务模型启用后会自动切到任务模型的值"))
         self._update_ctx_hints()
 
     def _on_auto_window_toggle(self) -> None:
@@ -3360,16 +3382,17 @@ class App:
             return
         pr = profiles[ci]
         if not pr.get("auto_window", not pr.get("local")):
-            self.v_auto_params.set("手动配置：正文目标按手动值；热层/回灌/锚点用默认值（自动派生只对云端自动窗口生效）")
+            self.v_auto_params.set(i18n.t(
+                "手动配置：正文目标按手动值；热层/回灌/锚点用默认值（自动派生只对云端自动窗口生效）"))
             return
         native = self._active_native_ctx()
         d = derive_params(native, self._active_work_window())
-        note = "（最大上下文未填，按 96K 估算）" if native <= 0 else ""
-        self.v_auto_params.set(
-            f"自动参数：窗口 {d['window'] // 1000}K · "
-            f"涨到 {d['gate'] // 1000}K 压到 {d['compress_to'] // 1000}K · "
-            f"复位 {d['reset_at'] // 1000}K · 热层 {d['hot_tokens'] // 1000}K · "
-            f"回灌 {d['checkpoint_budget']} · 锚点 {d['pin_max']}{note}")
+        note = i18n.t("（最大上下文未填，按 96K 估算）") if native <= 0 else ""
+        self.v_auto_params.set(i18n.tf(
+            "自动参数：窗口 {w}K · 涨到 {gate}K 压到 {to}K · 复位 {reset}K · 热层 {hot}K · 回灌 {cp} · 锚点 {pin}{note}",
+            w=d['window'] // 1000, gate=d['gate'] // 1000, to=d['compress_to'] // 1000,
+            reset=d['reset_at'] // 1000, hot=d['hot_tokens'] // 1000,
+            cp=d['checkpoint_budget'], pin=d['pin_max'], note=note))
 
     def _token_suffix(self, pct: int) -> str:
         """百分比换成 token，并把基数和来源写在旁边 —— 否则看不出 64,000 是从哪算的。"""
@@ -3440,12 +3463,16 @@ class App:
                 ww = int(p.get("work_window") or WORK_WINDOW_DEFAULT)
             except (TypeError, ValueError):
                 ww = WORK_WINDOW_DEFAULT
-            return f"{th:,} / 自动 {ww // 1000}K 窗口（85% 触发，压到 45%）"
+            return i18n.tf("{th} / 自动 {w}K 窗口（85% 触发，压到 45%）",
+                           th=f"{th:,}", w=ww // 1000)
         if self._ratio_is_dynamic():
             lo, hi = ratio_band(ra)
-            band = f"塌缩固定 {hi:.2f}" if lo >= hi else f"{lo:.2f}~{hi:.2f}"
-            return f"{th:,} / 目标正文 {tm:,} / 动态压缩比 {ra:.2f}（{band}）"
-        return f"{th:,} / 目标正文 {tm:,} / 压缩比 {ra:.2f}"
+            band = (i18n.tf("塌缩固定 {hi}", hi=f"{hi:.2f}") if lo >= hi
+                    else f"{lo:.2f}~{hi:.2f}")
+            return i18n.tf("{th} / 目标正文 {tm} / 动态压缩比 {ra}（{band}）",
+                           th=f"{th:,}", tm=f"{tm:,}", ra=f"{ra:.2f}", band=band)
+        return i18n.tf("{th} / 目标正文 {tm} / 压缩比 {ra}",
+                       th=f"{th:,}", tm=f"{tm:,}", ra=f"{ra:.2f}")
 
     def _sync_profile_display(self, p: dict) -> None:
         self.v_profile_threshold.set(self._profile_threshold_text(p))
@@ -3636,8 +3663,8 @@ class App:
     # ---- 任务模型列表
     @staticmethod
     def _target_row_values(t: dict) -> tuple:
-        return (t.get("name") or "(未命名)",
-                "是" if t.get("enabled") else "",
+        return (i18n.t(t["name"]) if t.get("name") in i18n.TR else (t.get("name") or i18n.t("(未命名)")),
+                i18n.t("是") if t.get("enabled") else "",
                 t.get("model") or "(空)",
                 t.get("base_url") or "(空)")
 
@@ -3759,26 +3786,26 @@ class App:
     def _kpi_time_range(self) -> None:
         """4.1.0（用户定案）：「线图时间范围」——弹窗选绿线依据哪段时间的数据。"""
         win = Toplevel(self.root)
-        win.title("线图时间范围")
+        win.title(i18n.t("线图时间范围"))
         win.transient(self.root)
         cur = getattr(self, "kpi_win_sec", None)
-        var = StringVar(value=_kpi_range_label(cur))
+        var = StringVar(value=i18n.t(_kpi_range_label(cur)))
         ttk.Label(win, justify="left",
-                  text="绿线依据的时间段（灰线基线不受影响）：").pack(
+                  text=i18n.t("绿线依据的时间段（灰线基线不受影响）：")).pack(
             anchor="w", padx=12, pady=(10, 4))
         for lbl, _sec in KPI_RANGE_PRESETS:
-            ttk.Radiobutton(win, text=lbl, value=lbl, variable=var).pack(
-                anchor="w", padx=20)
+            ttk.Radiobutton(win, text=i18n.t(lbl), value=i18n.t(lbl),
+                            variable=var).pack(anchor="w", padx=20)
         filt = getattr(self, "kpi_conv", None)
         clear_var = BooleanVar(value=False)
         if filt:
-            ttk.Checkbutton(win, text=f"清除会话过滤（当前：{filt}）",
+            ttk.Checkbutton(win, text=i18n.tf("清除会话过滤（当前：{f}）", f=filt),
                             variable=clear_var).pack(anchor="w", padx=12,
                                                      pady=(8, 0))
 
         def _ok():
             for lbl, sec in KPI_RANGE_PRESETS:
-                if lbl == var.get():
+                if i18n.t(lbl) == var.get():
                     self.kpi_win_sec = sec
                     break
             if filt and clear_var.get():
@@ -3788,8 +3815,8 @@ class App:
 
         bar = ttk.Frame(win)
         bar.pack(fill="x", padx=12, pady=10)
-        ttk.Button(bar, text="确定", command=_ok).pack(side="left")
-        ttk.Button(bar, text="取消", command=win.destroy).pack(
+        ttk.Button(bar, text=i18n.t("确定"), command=_ok).pack(side="left")
+        ttk.Button(bar, text=i18n.t("取消"), command=win.destroy).pack(
             side="left", padx=6)
 
     def _kpi_model_pick(self) -> None:
@@ -3797,7 +3824,7 @@ class App:
         生成绿线走势。基线下拉只管灰线，两者互不影响。"""
         p = proxy_dir() / "kpi.jsonl"
         if not p.exists():
-            messagebox.showinfo("调取线图", "还没有 kpi.jsonl，代理跑起来再说。")
+            messagebox.showinfo(i18n.t("调取线图"), i18n.t("还没有 kpi.jsonl，代理跑起来再说。"))
             return
         rows = []
         for ln in p.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]:
@@ -3808,21 +3835,21 @@ class App:
         rows = _kpi_filter_rows(rows, getattr(self, "kpi_conv", None))
         models = _kpi_models_in(rows)
         if not models:
-            messagebox.showinfo("调取线图", "图上没有数据。")
+            messagebox.showinfo(i18n.t("调取线图"), i18n.t("图上没有数据。"))
             return
         cur_mdl = kpi_model_of(rows[-1])
         win = Toplevel(self.root)
-        win.title("调取线图：绿线数据来源")
+        win.title(i18n.t("调取线图：绿线数据来源"))
         win.transient(self.root)
         var = StringVar(value=getattr(self, "kpi_model_view", None) or "")
         ttk.Label(win, justify="left",
-                  text="用哪款模型的历史数据生成绿线走势"
-                       "（灰线仍由「基线」下拉决定）：").pack(
+                  text=i18n.t("用哪款模型的历史数据生成绿线走势"
+                              "（灰线仍由「基线」下拉决定）：")).pack(
             anchor="w", padx=12, pady=(10, 4))
-        ttk.Radiobutton(win, text=f"当前档（跟随实际运行：{cur_mdl}）",
+        ttk.Radiobutton(win, text=i18n.tf("当前档（跟随实际运行：{m}）", m=cur_mdl),
                         value="", variable=var).pack(anchor="w", padx=20)
         for m, c in models:
-            ttk.Radiobutton(win, text=f"{m}（{c} 轮）", value=m,
+            ttk.Radiobutton(win, text=i18n.tf("{m}（{c} 轮）", m=m, c=c), value=m,
                             variable=var).pack(anchor="w", padx=20)
 
         def _ok():
@@ -3832,8 +3859,8 @@ class App:
 
         bar = ttk.Frame(win)
         bar.pack(fill="x", padx=12, pady=10)
-        ttk.Button(bar, text="确定", command=_ok).pack(side="left")
-        ttk.Button(bar, text="取消", command=win.destroy).pack(
+        ttk.Button(bar, text=i18n.t("确定"), command=_ok).pack(side="left")
+        ttk.Button(bar, text=i18n.t("取消"), command=win.destroy).pack(
             side="left", padx=6)
 
     def _kpi_base_select(self, _e=None) -> None:
@@ -3843,6 +3870,7 @@ class App:
         try:
             mdl = getattr(self, "kpi_mdl", None)
             sel = self.cb_kpi_base.get()
+            sel = i18n.other(sel) or sel
             if not mdl or not sel:
                 return
             led = load_baselines()
@@ -3887,22 +3915,22 @@ class App:
         if not cands:
             return   # 没线可共用，安静自成组
         win = Toplevel(self.root)
-        win.title("换了模型，用哪条基线？")
+        win.title(i18n.t("换了模型，用哪条基线？"))
         win.transient(self.root)
         win.resizable(False, False)
-        ttk.Label(win, justify="left", text=(
-            f"任务模型换成了「{model}」，台账里还没有它的线。\n"
+        ttk.Label(win, justify="left", text=i18n.tf(
+            "任务模型换成了「{m}」，台账里还没有它的线。\n"
             "共用=只当参照、不给本档出降档建议；\n"
-            "自成=攒够 20 合格轮再画灰线。")).pack(
+            "自成=攒够 20 合格轮再画灰线。", m=model)).pack(
             anchor="w", padx=12, pady=(10, 6))
         var = StringVar(value="")
         for g, e in cands:
-            ttk.Radiobutton(win, text=(
-                f"共用「{g}」（{e.get('metric')}·"
-                f"{float(e['base']) * 100:.0f}%·n={e.get('n')}·"
-                f"{e.get('src') or 'manual'}）"),
+            ttk.Radiobutton(win, text=i18n.tf(
+                "共用「{g}」（{m}·{p}%·n={n}·{s}）",
+                g=g, m=e.get('metric'), p=f"{float(e['base']) * 100:.0f}",
+                n=e.get('n'), s=e.get('src') or 'manual'),
                 value=g, variable=var).pack(anchor="w", padx=24)
-        ttk.Radiobutton(win, text="先不共用——自己攒",
+        ttk.Radiobutton(win, text=i18n.t("先不共用——自己攒"),
                         value="", variable=var).pack(anchor="w", padx=24,
                                                     pady=(0, 8))
 
@@ -3914,7 +3942,7 @@ class App:
                 pass
             win.destroy()
             self._update_kpi()
-        ttk.Button(win, text="好", command=_ok).pack(pady=(0, 10))
+        ttk.Button(win, text=i18n.t("好"), command=_ok).pack(pady=(0, 10))
         win.grab_set()
 
     def _selected_target(self) -> dict:
@@ -3952,7 +3980,7 @@ class App:
         if not (0 <= idx < len(self.targets)):
             return
         name = self.targets[idx].get("name") or "这条目标模型"
-        if not messagebox.askyesno("删除", f"删除“{name}”？"):
+        if not messagebox.askyesno("删除", i18n.tf("删除“{name}”？", name=name)):
             return
         del self.targets[idx]
         self.current_target_index = None
@@ -4056,9 +4084,9 @@ class App:
         if not (0 <= idx < len(self.profiles)):
             return
         if len(self.profiles) <= 1:
-            messagebox.showinfo("删除", "至少要保留一条压缩模型。")
+            messagebox.showinfo("删除", i18n.t("至少要保留一条压缩模型。"))
             return
-        if not messagebox.askyesno("删除", f"删除“{self.profiles[idx]['name']}”？"):
+        if not messagebox.askyesno("删除", i18n.tf("删除“{name}”？", name=self.profiles[idx]['name'])):
             return
         del self.profiles[idx]
         self.current_index = None
@@ -4097,7 +4125,7 @@ class App:
                       "ok" if ok else "err")
             return
         if not p["base_url"] or not p["api_key"]:
-            messagebox.showwarning("测试连接", "API 链接和 API Key 都要填。")
+            messagebox.showwarning("测试连接", i18n.t("API 链接和 API Key 都要填。"))
             return
 
         def work():
@@ -4548,15 +4576,15 @@ class App:
         self._commit_target_form()
         t = self._selected_target()
         if not (t.get("base_url") or "").strip():
-            messagebox.showwarning("测试目标连接", "先在左侧选一条任务模型，并填 API 链接。")
+            messagebox.showwarning("测试目标连接", i18n.t("先在左侧选一条任务模型，并填 API 链接。"))
             return
         if not (t.get("api_key") or "").strip():
             host = (urlparse((t.get("base_url") or "").strip()).hostname or "")
             if host not in ("127.0.0.1", "localhost", "::1"):
                 messagebox.showinfo(
                     "测试目标连接",
-                    "Key 留空是透传模式：这里没有 Key 可测。\n"
-                    "请在 Cherry Studio 里直接发一条消息验证。")
+                    i18n.t("Key 留空是透传模式：这里没有 Key 可测。\n"
+                           "请在 Cherry Studio 里直接发一条消息验证。"))
                 return
             # 本地引擎不需要 Key，照测不误
         self._ping(t.get("base_url", ""), t.get("api_key", ""),
@@ -4827,12 +4855,13 @@ class App:
         try:
             t = next((x for x in self.targets if x.get("enabled")), None)
             if t:
-                self.lbl_active.config(
-                    text=f"生效中：{t.get('model') or '（透传客户端模型名）'} @ "
-                         f"{t.get('base_url') or '（未填地址）'}")
+                self.lbl_active.config(text=i18n.tf(
+                    "生效中：{n} @ {u}",
+                    n=t.get('model') or i18n.t('（透传客户端模型名）'),
+                    u=t.get('base_url') or i18n.t('（未填地址）')))
             else:
-                self.lbl_active.config(
-                    text="生效中：无——列表没有启用项，代理没有任务模型可转发")
+                self.lbl_active.config(text=i18n.t(
+                    "生效中：无——列表没有启用项，代理没有任务模型可转发"))
         except Exception:
             pass
 
@@ -4936,8 +4965,10 @@ class App:
                 opts = [BASELINE_SELF] + sorted(
                     g for g, e in led.items()
                     if g != BASELINE_SELF and baseline_entry_valid(e))
-                self.cb_kpi_base["values"] = opts
-                self.cb_kpi_base.set(grp if grp in opts else BASELINE_SELF)
+                self.cb_kpi_base["values"] = [
+                    i18n.t(o) if o in i18n.TR else o for o in opts]
+                self.cb_kpi_base.set(
+                    i18n.t(grp) if grp in opts else i18n.t(BASELINE_SELF))
             ma = _kpi_roll(green)
             # 3.20：共用基线时，本档自己一条合格样本都没有 → 灰线只当参照，
             # 不出降档建议（否则本地量化档天天被云端水位误报成"注意力下滑"）。
@@ -4989,12 +5020,12 @@ class App:
             thr = sum(1 for r in rows if r.get("thr"))
             # 3.4.7：重心和基线双双≈0 多半是"池子里全是旧任务约束"（3.4 分母
             # 切换后旧会话的算术必然），不是注意力问题——直接说人话，别让人误判降档。
-            hint = ("（池子未成型：多为旧任务约束，看探针）"
+            hint = (i18n.t("（池子未成型：多为旧任务约束，看探针）")
                     if (ma and ma[-1] is not None and base is not None
                         and ma[-1] < 0.03 and base < 0.03) else "")
             rw = int(last.get("rw") or 0)          # 3.8 A：复位无效看门狗
             if rw >= 3:
-                hint += f"（复位无效 {rw} 轮，查日志）"
+                hint += i18n.tf("（复位无效 {n} 轮，查日志）", n=rw)
             cold = last.get("cold") or {}          # 3.13 远期探针
             cold_txt = ""
             if cold:
@@ -5002,11 +5033,12 @@ class App:
                 cl = int(cold.get("lost", 0))
                 qh = int(cold.get("qhit", 0))
                 qm = int(cold.get("qmiss", 0))
-                cold_txt = (f" · 远期 {ca}/{ca + cl}"
-                            f"（盯 {int(cold.get('watch', 0))} "
-                            f"重锚 {int(cold.get('re', 0))}"
-                            + (f" 换说法 {qh}/{qh + qm}" if qh or qm else "")
-                            + "）")
+                para = (i18n.tf(" 换说法 {qh}/{qm}", qh=qh, qm=qh + qm)
+                        if qh or qm else "")
+                cold_txt = i18n.tf(
+                    " · 远期 {a}/{t}（盯 {w} 重锚 {re}{para}）",
+                    a=ca, t=ca + cl, w=int(cold.get('watch', 0)),
+                    re=int(cold.get('re', 0)), para=para)
                 # 3.43：弃答/更新/终态读数（cold 累计计数，口径与曲线同源）
                 ao = int(cold.get("ab_ok", 0))
                 af = int(cold.get("ab_fab", 0))
@@ -5018,26 +5050,27 @@ class App:
                 tc = int(cold.get("c", 0))
                 tn = int(cold.get("n", 0))
                 if ao or af:
-                    cold_txt += f" 弃答 {ao}/{ao + af}"
+                    cold_txt += i18n.tf(" 弃答 {a}/{t}", a=ao, t=ao + af)
                 if uo or uf or um:
-                    cold_txt += f" 更新失败 {uf}/{uo + uf + um}"
+                    cold_txt += i18n.tf(" 更新失败 {f}/{t}", f=uf, t=uo + uf + um)
                 if tg or tu or tc or tn:
-                    cold_txt += f" 终态 g{tg}/u{tu}/c{tc}/n{tn}"
+                    cold_txt += i18n.tf(" 终态 g{g}/u{u}/c{c}/n{n}",
+                                        g=tg, u=tu, c=tc, n=tn)
             # 3.17 ①：命中率读数（紫线对应的数）；④：持续性降档建议（≥3 轮才算）。
             hit_txt = ""
             if asked:
                 hv = hits[-1]
-                hit_txt = (f" · 换说法命中 {hv * 100:.0f}%"
-                           if hv is not None else f" · 换说法已问 {asked}")
+                hit_txt = (i18n.tf(" · 换说法命中 {p}%", p=f"{hv * 100:.0f}")
+                           if hv is not None else i18n.tf(" · 换说法已问 {n}", n=asked))
             # 3.20：没成型基线（base=None）或本档只是共用参照（ref_only）时
             # 一律不出降档建议——拿别人的水位判自己的注意力就是误报。
             # 3.23：再加一条——基线是探针口径时也不出建议：绿线是回声重心，
             # 跨口径不互相打分（100% 探针基线会把任何回声波动判成"下滑"）。
             below = (_kpi_tail_below(ma, base)
                      if base is not None and not ref_only and comparable else 0)
-            down_txt = (f" · 重心连续 {below} 轮低于基线 → 建议降一档"
+            down_txt = (i18n.tf(" · 重心连续 {n} 轮低于基线 → 建议降一档", n=below)
                         if below >= 3
-                        else (f" · 低于基线 {below} 轮（未满 3，不出建议）"
+                        else (i18n.tf(" · 低于基线 {n} 轮（未满 3，不出建议）", n=below)
                               if below else ""))
             # 3.17.4：降档建议成立时弹窗给可执行动作（用户定稿文案两条路）。
             # 边沿触发——每个降档周期只弹一次，掉 1~2 轮再回不算新周期。
@@ -5049,34 +5082,47 @@ class App:
             giveup_txt = ""
             rise = _kpi_tail_rise(gv_s)
             if rise >= 3:
-                giveup_txt = (f" · 放弃率连升 {rise} 轮：模型提前躺平——"
-                              "现在压缩/重喂比继续堆上下文有用")
-            filt_txt = (f" · 过滤 {self.kpi_conv}"
+                giveup_txt = i18n.tf(
+                    " · 放弃率连升 {n} 轮：模型提前躺平——现在压缩/重喂比继续堆上下文有用",
+                    n=rise)
+            filt_txt = (i18n.tf(" · 过滤 {c}", c=self.kpi_conv)
                         if getattr(self, "kpi_conv", None) else "")
             m_last = ma[-1] if ma and ma[-1] is not None else None
             # 3.21：gname 由 kpi_green_series 给出（自显段带·自显后缀）
             if base is None:
-                base_txt = f"基线未成型：{b_note or '合格 0 轮'}"
+                base_txt = i18n.tf("基线未成型：{note}",
+                                   note=b_note or i18n.t("合格 0 轮"))
             else:
-                base_txt = (f"基线 {base * 100:.0f}%（{grp}·"
-                            f"{'探针存活' if metric == 'probe' else '回声率'}"
-                            f"·n={bn}·{b_src}）"
-                            + ("·共用参照不出降档建议" if ref_only else "")
-                            + ("·探针口径·与回声绿线跨口径不互相打分"
-                               if metric == "probe" else ""))
-            model_txt = (f" · 当前档 {mdl}" if mdl != BASELINE_NO_MODEL
-                         else " · 历史统计档（qwen3.8-flash 早期数据）")
+                base_txt = i18n.tf(
+                    "基线 {p}%（{grp}·{metric}·n={n}·{src}）{ref}{cross}",
+                    p=f"{base * 100:.0f}", grp=grp,
+                    metric=i18n.t('探针存活' if metric == 'probe' else '回声率'),
+                    n=bn, src=b_src,
+                    ref=i18n.t("·共用参照不出降档建议") if ref_only else "",
+                    cross=(i18n.t("·探针口径·与回声绿线跨口径不互相打分")
+                           if metric == "probe" else ""))
+            if mdl != BASELINE_NO_MODEL:
+                model_txt = i18n.tf(" · 当前档 {m}", m=mdl)
+            else:
+                model_txt = i18n.t(" · 历史统计档（qwen3.8-flash 早期数据）")
             if view_mdl != mdl:
-                model_txt += f" · 绿线数据 {view_mdl}"
-            model_txt += f" · 时间范围 {_kpi_range_label(win_sec)}"
-            self.lbl_kpi.config(
-                text=(f"探针 {alive}/{alive + lost} · 回声率 {er[-1] * 100:.0f}% "
-                      f"{gname} {'—' if m_last is None else f'{m_last * 100:.0f}%'} · "
-                      + base_txt + " · "
-                      f"k {last.get('k') or 1.0:.2f} · "
-                      f"数据锚 {last.get('d', 0)} · 退役 {last.get('r', 0)} · "
-                      f"退避 {thr} 轮" + cold_txt + hit_txt + down_txt
-                      + giveup_txt + filt_txt + model_txt + hint))
+                model_txt += i18n.tf(" · 绿线数据 {m}", m=view_mdl)
+            # 模板已入 i18n；等价原串：· 时间范围 {_kpi_range_label(win_sec)}
+            model_txt += i18n.tf(" · 时间范围 {r}",
+                                 r=i18n.t(_kpi_range_label(win_sec)))
+            gname_t = gname.replace("回声重心", i18n.t("回声重心")).replace(
+                "·自显", i18n.t("·自显"))
+            # 模板已入 i18n；等价原串：回声率 {er[-1] * 100:.0f}% / k {last.get('k') or 1.0:.2f}
+            self.lbl_kpi.config(text=(
+                i18n.tf(
+                    "探针 {a}/{t} · 回声率 {e}% {g} {c} · {base} · k {k} · "
+                    "数据锚 {d} · 退役 {r} · 退避 {thr} 轮",
+                    a=alive, t=alive + lost, e=f"{er[-1] * 100:.0f}",
+                    g=gname_t, c='—' if m_last is None else f"{m_last * 100:.0f}%",
+                    base=base_txt, k=f"{last.get('k') or 1.0:.2f}",
+                    d=last.get('d', 0), r=last.get('r', 0), thr=thr)
+                + cold_txt + hit_txt + down_txt + giveup_txt + filt_txt
+                + model_txt + hint))
         except Exception:
             pass
 
@@ -5198,19 +5244,21 @@ class App:
             g["vals"].setdefault(r["value"], []).append(r)
         if not groups:
             messagebox.showinfo(
-                "冲突源", "还没扫到同键不同值的冲突句。"
-                + (f"（当前会话过滤 {filt}）" if filt else ""))
+                i18n.t("冲突源"), i18n.t("还没扫到同键不同值的冲突句。")
+                + (i18n.tf("（当前会话过滤 {f}）", f=filt) if filt else ""))
             return
         win = Toplevel(self.root)
-        win.title("冲突源")
+        win.title(i18n.t("冲突源"))
         win.transient(self.root)
         win.geometry("980x560")
         ttk.Label(
             win, wraplength=940, justify="left",
-            text=(f"共 {len(groups)} 个键出现了互相打架的值。轮数大的是新值；"
-                  "选中键组点「钉最新」＝下一轮起旧对手句直接从转发上下文删行"
-                  "（压缩/监测模式都生效），钉定值同时追加进检查点。"
-                  "同轮出现多个值多半是回声噪声，先人工核对。")).pack(
+            text=i18n.tf(
+                "共 {n} 个键出现了互相打架的值。轮数大的是新值；"
+                "选中键组点「钉最新」＝下一轮起旧对手句直接从转发上下文删行"
+                "（压缩/监测模式都生效），钉定值同时追加进检查点。"
+                "同轮出现多个值多半是回声噪声，先人工核对。",
+                n=len(groups))).pack(
             anchor="w", padx=12, pady=(10, 6))
         box = ttk.Frame(win)
         box.pack(fill="both", expand=True, padx=12, pady=4)
@@ -5218,13 +5266,13 @@ class App:
         tv = ttk.Treeview(box, columns=cols, show="tree headings")
         vsb = ttk.Scrollbar(box, orient="vertical", command=tv.yview)
         tv.configure(yscrollcommand=vsb.set)
-        tv.heading("#0", text="会话 · 键（对手值）")
+        tv.heading("#0", text=i18n.t("会话 · 键（对手值）"))
         tv.column("#0", width=250, anchor="w")
         for c, txt, w, a in (("key", "键", 90, "w"), ("value", "值", 100, "center"),
                              ("state", "状态", 84, "center"),
                              ("turn", "轮", 56, "center"), ("role", "角色", 66, "center"),
                              ("sent", "原句", 440, "w")):
-            tv.heading(c, text=txt)
+            tv.heading(c, text=i18n.t(txt))
             tv.column(c, width=w, anchor=a)
         tv.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
@@ -5246,9 +5294,9 @@ class App:
             for val in sorted(g["vals"].keys(), key=lambda v: -tvmap[v]):
                 h0 = max(g["vals"][val], key=lambda h: h["turn"])
                 if val in top:
-                    stt = "同轮·存疑" if len(top) > 1 else "当前值"
+                    stt = i18n.t("同轮·存疑") if len(top) > 1 else i18n.t("当前值")
                 else:
-                    stt = "旧·可钉砍"
+                    stt = i18n.t("旧·可钉砍")
                 tv.insert(pid, "end", values=(g["key"], val, stt, h0["turn"],
                                               h0.get("role", ""), h0.get("sent", "")))
         row = ttk.Frame(win)
@@ -5258,17 +5306,17 @@ class App:
         def _pin_latest() -> None:
             sel = tv.selection()
             if not sel:
-                st_lbl.configure(text="先点选一个键组（第一层行）")
+                st_lbl.configure(text=i18n.t("先点选一个键组（第一层行）"))
                 return
             pid = tv.parent(sel[0]) or sel[0]
             info = gdata.get(pid)
             if not info:
-                st_lbl.configure(text="这一行不是键组")
+                st_lbl.configure(text=i18n.t("这一行不是键组"))
                 return
             conv, nk, key, top = info
             if len(top) > 1:
-                st_lbl.configure(
-                    text=f"「{key}」多个值同轮出现，分不出新旧——先人工确认")
+                st_lbl.configure(text=i18n.tf(
+                    "「{key}」多个值同轮出现，分不出新旧——先人工确认", key=key))
                 return
             cmd = {"conv": conv, "nk": nk, "key": key, "value": top[0],
                    "status": "pending", "nonce": int(time.time())}
@@ -5282,9 +5330,9 @@ class App:
             st_lbl.configure(text=i18n.tf(
                 "已钉定「{k}」= {v}：下一轮起旧对手句直接砍", k=key, v=top[0]))
 
-        ttk.Button(row, text="钉最新", command=_pin_latest).pack(side="left", padx=6)
+        ttk.Button(row, text=i18n.t("钉最新"), command=_pin_latest).pack(side="left", padx=6)
         st_lbl.pack(side="left", padx=8)
-        ttk.Button(row, text="关闭", command=win.destroy).pack(side="left", padx=6)
+        ttk.Button(row, text=i18n.t("关闭"), command=win.destroy).pack(side="left", padx=6)
 
     def _kpi_update_drill(self) -> None:
         """3.43：「更新失败」下钻——probe343.jsonl 逐题事件（弃答/更新/终态）。"""
@@ -5302,12 +5350,12 @@ class App:
             rows = [r for r in rows if r.get("conv") == filt]
         rows = rows[-300:]
         if not rows:
-            messagebox.showinfo(
-                "更新失败", "还没有弃答/更新/终态判分事件——"
-                "要会话体量过开口线、回问探针问过题才有。")
+            messagebox.showinfo(i18n.t("更新失败"), i18n.t(
+                "还没有弃答/更新/终态判分事件——"
+                "要会话体量过开口线、回问探针问过题才有。"))
             return
         win = Toplevel(self.root)
-        win.title("更新失败·逐题事件")
+        win.title(i18n.t("更新失败·逐题事件"))
         win.transient(self.root)
         win.geometry("900x520")
         box = ttk.Frame(win)
@@ -5319,14 +5367,15 @@ class App:
                           ("verdict", "判定", 110), ("key", "键", 120),
                           ("old", "旧值", 110), ("new", "新值", 110),
                           ("q", "题干/说明", 300)):
-            tv.heading(c, text=txt)
+            tv.heading(c, text=i18n.t(txt))
             tv.column(c, width=w, anchor="w")
         tv.pack(fill="both", expand=True)
-        VERD = {"abstain": "正确弃答", "confab": "编造", "ok": "答新值",
-                "fail": "答旧值(失败)", "unmerged": "新旧都报",
+        VERD = {"abstain": i18n.t("正确弃答"), "confab": i18n.t("编造"),
+                "ok": i18n.t("答新值"), "fail": i18n.t("答旧值(失败)"),
+                "unmerged": i18n.t("新旧都报"),
                 "g": "give up", "u": "uncertain", "c": "confident",
                 "n": "no answer"}
-        KIND = {"ab": "弃答", "up": "更新", "term": "终态"}
+        KIND = {"ab": i18n.t("弃答"), "up": i18n.t("更新"), "term": i18n.t("终态")}
         for r in reversed(rows):
             tv.insert("", "end", values=(
                 r.get("t", ""), KIND.get(r.get("kind"), r.get("kind", "")),
@@ -5341,7 +5390,7 @@ class App:
         意义：数据变多了（原 20 轮有效 → 现在 40 轮），基线该跟着更新。"""
         p = proxy_dir() / "kpi.jsonl"
         if not p.exists():
-            messagebox.showinfo("更新基线", "还没有 kpi.jsonl，代理跑起来再说。")
+            messagebox.showinfo("更新基线", i18n.t("还没有 kpi.jsonl，代理跑起来再说。"))
             return
         rows = []
         for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -5351,19 +5400,19 @@ class App:
                 pass
         models = _kpi_models_in(rows)
         if not models:
-            messagebox.showinfo("更新基线", "还没有数据，无从更新。")
+            messagebox.showinfo("更新基线", i18n.t("还没有数据，无从更新。"))
             return
         win = Toplevel(self.root)
-        win.title("更新基线：选择模型")
+        win.title(i18n.t("更新基线：选择模型"))
         win.transient(self.root)
         var = StringVar(value=models[0][0])
         ttk.Label(win, justify="left",
-                  text="用哪款模型的全部有效数据生成新基线"
-                       "（覆盖该模型基线组的旧基线）：").pack(
+                  text=i18n.t("用哪款模型的全部有效数据生成新基线"
+                              "（覆盖该模型基线组的旧基线）：")).pack(
             anchor="w", padx=12, pady=(10, 4))
         for m, c in models:
-            ttk.Radiobutton(win, text=f"{m}（共 {c} 轮）", value=m,
-                            variable=var).pack(anchor="w", padx=20)
+            ttk.Radiobutton(win, text=i18n.tf("{m}（共 {c} 轮）", m=m, c=c),
+                            value=m, variable=var).pack(anchor="w", padx=20)
 
         def _ok():
             win.destroy()
@@ -5371,19 +5420,19 @@ class App:
 
         bar = ttk.Frame(win)
         bar.pack(fill="x", padx=12, pady=10)
-        ttk.Button(bar, text="确定", command=_ok).pack(side="left")
-        ttk.Button(bar, text="取消", command=win.destroy).pack(side="left", padx=6)
+        ttk.Button(bar, text=i18n.t("确定"), command=_ok).pack(side="left")
+        ttk.Button(bar, text=i18n.t("取消"), command=win.destroy).pack(side="left", padx=6)
 
     def _do_update_baseline(self, rows: list, model: str) -> None:
         """4.2.0：选定模型后重算并覆盖基线（退化/不足时弹窗说明，不写盘）。"""
         try:
             grp, metric, base, n, note = baseline_from_model(rows, model)
             if metric is None:
-                messagebox.showwarning(
-                    "更新基线",
-                    f"「{model}」→ 组「{grp}」：{note}\n"
-                    f"门槛：池≥{BASELINE_MIN_POOL} · 前 {BASELINE_MAX_USAGE // 1000} 千"
-                    f" token · 非退避轮。\n多跑几轮再更新。")
+                messagebox.showwarning("更新基线", i18n.tf(
+                    "「{model}」→ 组「{grp}」：{note}\n"
+                    "门槛：池≥{pool} · 前 {maxk} 千 token · 非退避轮。\n多跑几轮再更新。",
+                    model=model, grp=grp, note=note,
+                    pool=BASELINE_MIN_POOL, maxk=BASELINE_MAX_USAGE // 1000))
                 return
             led = load_baselines()
             led[grp] = {"metric": metric, "base": round(base, 4), "n": n,
@@ -5393,15 +5442,14 @@ class App:
                                  f"{BASELINE_MAX_USAGE // 1000}千·非退避")}
             save_baselines(led)
             self._update_kpi()
-            messagebox.showinfo(
-                "更新基线",
-                f"已把「{grp}」的基线更新为 {base * 100:.1f}%"
-                f"（口径：{'回声率' if metric == 'echo' else '探针存活率'}，"
-                f"用「{model}」的 {n} 轮有效数据）。\n"
-                f"台账：{baselines_path()}")
+            messagebox.showinfo("更新基线", i18n.tf(
+                "已把「{grp}」的基线更新为 {pct}%（口径：{metric}，用「{model}」的 {n} 轮有效数据）。\n台账：{path}",
+                grp=grp, pct=f"{base * 100:.1f}",
+                metric=i18n.t('回声率' if metric == 'echo' else '探针存活率'),
+                model=model, n=n, path=baselines_path()))
         except Exception as exc:
             messagebox.showwarning("更新基线",
-                                   f"更新失败：{type(exc).__name__}: {exc}")
+                                   i18n.tf("更新失败：{e}", e=f"{type(exc).__name__}: {exc}"))
 
     def _current_conv_live(self):
         """3.17.5：「本会话」= KPI 图当前过滤的那条；没过滤则实况表第一行（最新）。"""
@@ -5423,7 +5471,7 @@ class App:
         """
         live = self._current_conv_live()
         if live is None:
-            messagebox.showinfo("导出", "历史实况里还没有会话，没有可导出的内容。")
+            messagebox.showinfo(i18n.t("导出"), i18n.t("历史实况里还没有会话，没有可导出的内容。"))
             return
         conv = str(live.get("key"))
         ckpt = load_session_ckpt(conv)
@@ -5436,13 +5484,13 @@ class App:
                             f"{time.strftime('%Y%m%d-%H%M%S')}.md")
             fp.write_text(md, encoding="utf-8")
         except Exception as exc:
-            messagebox.showerror("导出失败", f"写文件失败：{exc}")
+            messagebox.showerror(i18n.t("导出失败"), i18n.tf("写文件失败：{e}", e=exc))
             return
-        tip = f"已导出：\n{fp}\n"
+        tip = i18n.tf("已导出：\n{path}\n", path=fp)
         if ckpt is None:
-            tip += "\n（这条会话还没有检查点台账，文件里只有实况统计。）"
-        tip += "\n要打开所在文件夹吗？"
-        if messagebox.askyesno("导出完成", tip):
+            tip += i18n.t("\n（这条会话还没有检查点台账，文件里只有实况统计。）")
+        tip += i18n.t("\n要打开所在文件夹吗？")
+        if messagebox.askyesno(i18n.t("导出完成"), tip):
             try:
                 os.startfile(str(out_dir))
             except Exception:
@@ -5463,13 +5511,15 @@ class App:
         top.resizable(False, False)
         ttk.Label(
             top, padding=(12, 12, 12, 4), wraplength=460, justify="left",
-            text=(f"重心连续 {below} 轮低于上期基线，模型注意力效能下滑。二选一：\n\n"
-                  "① 把「建议上下文」改小一档（如 320k→265k）——这条在你侧；\n\n"
-                  "② 把本会话历史导出成 .md，新开客户端窗口贴入，轻装上阵"
-                  "恢复推理效能——这条代理代办，点下面按钮即可。")).pack(fill="x")
+            text=i18n.tf(
+                "重心连续 {below} 轮低于上期基线，模型注意力效能下滑。二选一：\n\n"
+                "① 把「建议上下文」改小一档（如 320k→265k）——这条在你侧；\n\n"
+                "② 把本会话历史导出成 .md，新开客户端窗口贴入，轻装上阵"
+                "恢复推理效能——这条代理代办，点下面按钮即可。",
+                below=below)).pack(fill="x")
         ttk.Label(
             top, padding=(12, 0, 12, 8), wraplength=460, foreground="#666",
-            text="（本弹窗每个降档周期只提醒一次；判据解除后再次成立才会再弹。）"
+            text=i18n.t("（本弹窗每个降档周期只提醒一次；判据解除后再次成立才会再弹。）")
             ).pack(fill="x")
         btns = ttk.Frame(top, padding=(12, 0, 12, 12))
         btns.pack(fill="x")
@@ -5478,7 +5528,7 @@ class App:
             try:
                 self._export_session_md()
             except Exception as exc:
-                messagebox.showerror("导出失败", f"导出出错：{exc}")
+                messagebox.showerror(i18n.t("导出失败"), i18n.tf("导出出错：{e}", e=exc))
 
         ttk.Button(btns, text=i18n.t("一键导出本会话为 .md"),
                    command=_do_export).pack(side="left")
@@ -5551,7 +5601,7 @@ class App:
 
     def _on_close(self) -> None:
         if self.proc and self.proc.poll() is None:
-            if not messagebox.askyesno("退出", "代理正在运行，退出会一起停止它。继续？"):
+            if not messagebox.askyesno("退出", i18n.t("代理正在运行，退出会一起停止它。继续？")):
                 return
             self._stop()
         self.root.destroy()
@@ -5981,8 +6031,9 @@ def baseline_calc(rows: list, metric: str = "echo"):
     """按门槛算基线。返回 (值或 None, 合格轮数, 缺口语)。"""
     vals, n_pool, n_usage, n_thr = _baseline_vals(rows, metric)
     if not vals:
-        return None, 0, (f"合格 0 轮：池<{BASELINE_MIN_POOL} 拦 {n_pool} · "
-                         f"超 10 万拦 {n_usage} · 退避 {n_thr}")
+        return None, 0, i18n.tf(
+            "合格 0 轮：池<{pool} 拦 {np} · 超 10 万拦 {nu} · 退避 {nt}",
+            pool=BASELINE_MIN_POOL, np=n_pool, nu=n_usage, nt=n_thr)
     return sum(vals) / len(vals), len(vals), ""
 
 
@@ -6043,25 +6094,26 @@ def baseline_from_model(rows: list, model: str):
     rs = [r for r in rows if kpi_model_of(r) == model]
     grp = baseline_group(model)
     if not rs:
-        return grp, None, None, 0, "该模型没有数据"
+        return grp, None, None, 0, i18n.t("该模型没有数据")
     eb, en, e_why = baseline_calc(rs, "echo")
     if eb is not None and en >= BASELINE_MANUAL_N:
         vals = _baseline_vals(rs, "echo")[0]
         if baseline_degenerate(vals, "echo"):
-            return grp, None, None, en, (f"回声率恒 {eb * 100:.0f}%（零方差）"
-                                         "→ 无区分度")
+            return grp, None, None, en, i18n.tf(
+                "回声率恒 {p}%（零方差）→ 无区分度", p=f"{eb * 100:.0f}")
         return grp, "echo", eb, en, ""
     pb, pn, p_why = baseline_calc(rs, "probe")
     if pb is not None and pn >= BASELINE_MANUAL_N:
         vals = _baseline_vals(rs, "probe")[0]
         if baseline_degenerate(vals, "probe"):
-            return grp, None, None, pn, (f"探针存活率恒 {pb * 100:.0f}%（全活）"
-                                         "→ 无区分度")
+            return grp, None, None, pn, i18n.tf(
+                "探针存活率恒 {p}%（全活）→ 无区分度", p=f"{pb * 100:.0f}")
         return grp, "probe", pb, pn, ""
     why = e_why or p_why
-    return grp, None, None, max(en, pn), (
-        f"合格样本不足：回声 {en} / 探针 {pn} 轮，最低要 {BASELINE_MANUAL_N} 轮"
-        + (f"（{why}）" if why else ""))
+    note = i18n.tf(
+        "合格样本不足：回声 {en} / 探针 {pn} 轮，最低要 {mn} 轮",
+        en=en, pn=pn, mn=BASELINE_MANUAL_N)
+    return grp, None, None, max(en, pn), note + (f"（{why}）" if why else "")
 
 
 def baseline_pick(rows: list):
@@ -6079,17 +6131,20 @@ def baseline_pick(rows: list):
     if pb is not None and pn >= BASELINE_AUTO_N:
         pvals = _baseline_vals(rows, "probe")[0]
         if baseline_degenerate(pvals, "probe"):
-            return None, None, pn, (f"探针存活率恒 {pb * 100:.0f}%（全活/零方差）"
-                                    "→ 无区分度，不作参照")
-        note = (f"回声率合格 {en}/{BASELINE_AUTO_N} 不足 → 基线改用探针存活率"
+            return None, None, pn, i18n.tf(
+                "探针存活率恒 {p}%（全活/零方差）→ 无区分度，不作参照",
+                p=f"{pb * 100:.0f}")
+        note = (i18n.tf("回声率合格 {en}/{n} 不足 → 基线改用探针存活率",
+                        en=en, n=BASELINE_AUTO_N)
                 if eb is not None
-                else f"池<{BASELINE_MIN_POOL} 的轮次不进回声率基线 → 用探针存活率")
+                else i18n.tf("池<{pool} 的轮次不进回声率基线 → 用探针存活率",
+                             pool=BASELINE_MIN_POOL))
         return "probe", pb, pn, note
     if eb is not None or pb is not None:
         _why = e_why or p_why
-        return None, None, max(en, pn), (f"合格样本 {max(en, pn)}/{BASELINE_AUTO_N} 不足"
-                                        + (f"（{_why}）" if _why else ""))
-    return None, None, 0, e_why or p_why or "该模型没有可用轮次"
+        note = i18n.tf("合格样本 {n}/{mn} 不足", n=max(en, pn), mn=BASELINE_AUTO_N)
+        return None, None, max(en, pn), note + (f"（{_why}）" if _why else "")
+    return None, None, 0, e_why or p_why or i18n.t("该模型没有可用轮次")
 
 
 def baselines_path() -> Path:
