@@ -24,6 +24,17 @@ longctx-proxy 就是围绕这两点造的：
 - **前缀稳定压缩**——老消息只压一次、摘要按内容哈希缓存、出站前缀保持字节稳定，还有一个工具定义指纹看门狗，改一个字节就提醒你缓存要掉。
 - **记忆闭环**——逐锚点回声测量 → 沉默遵守判定 → 下一轮把被忽视的锚点回注。据我们检索，没有别的开源项目把这条完整闭环做全（见 [related-work.md](related-work.md)）。
 
+### 为什么不用 LLM 摘要旧对话？
+
+我们量过：**[llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)**（4 条发现，见其 `FINDINGS.md`，其中一条导致过一次生产回滚）。
+
+- **prompt 选错代价最大。** 合成 A/B 赢 1.7× 的「密度改写」prompt，在六份真实文档上把事实召回从 **56.0%** 打到 **27.1%–39.5%**；删掉一句「只抽取，不回答问题」，就换来 9 token 碎片和聊天式回复。
+- **3:1 压缩下，59% 事实召回没伤到答题准确率**（原文 87.5% vs 摘要 91.7%）——但约 3% 的文档摘要直接崩掉（0/8，截断回退 6/8）。该守的是失败护栏，不是压缩比。
+- **摘要是一笔摊销账**：12k token 块约 14 秒（约 0.024 元，按内容哈希缓存）；14k–60k 端到端提速 1.87×–2.55×。
+- **本地经济账不闭合**：摘要 + 本地只比开了缓存的便宜云端模型省 21%。
+
+测量 harness 已收进本仓 [`bench/fidelity_bench.py`](../bench/fidelity_bench.py)——信任何压缩 prompt 之前，先在自己的文档上跑一遍（召回过低 / 摘要崩掉 / 比例过高会返回 1）。
+
 ## 专治本地小模型的重复死循环
 
 本地跑的 35B 级模型（我们用 **qwen4-35b-a3b + llama.cpp**）在关思考、低温度时很容易逐字复读；进了 agent 循环，同一条命令能连发二十次却寸步不前。**提示词治不了解码层的循环**，代理站在能看见、也能打断的位置：
@@ -258,6 +269,8 @@ python test_v2_units.py
 
 1052 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
 
+保真度 harness（可选，需 API 端点 + Key）：`python bench/fidelity_bench.py --corpus <dir>` —— 语料格式与阈值见 [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)。
+
 ## 配置项（节选）
 
 | 变量 | 含义 |
@@ -283,6 +296,7 @@ python test_v2_units.py
 | [arXiv 2611.04169](https://arxiv.org/abs/2611.04169) | 同键不同值对手句是长上下文掉分主因；冲突源扫描（3.42） |
 | REMORY，[arXiv 2610.11287](https://arxiv.org/abs/2610.11287) | 回注后第一动作的配对裁判协议（`first_action_eval.py`） |
 | [LLMLingua-2](https://arxiv.org/abs/2403.12968) | 确定性保真回填的 force-reserve 思路 |
+| [longctx 对任务模型的帮助](任务模型收益说明.md) | 证据分层与前缀稳定回放的完整推导（原 longctx-suite v2.9 文档，并入本仓） |
 
 循环护栏（3.48 / 3.49）**不是**论文方法：它是对本地 35B 级模型解码循环的工程应对，不冒充研究结论。
 
