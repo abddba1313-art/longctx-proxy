@@ -24,6 +24,17 @@ longctx-proxy is built around both:
 - **Prefix-stable compression** — old messages are compressed once, summaries are content-hash cached, the outgoing prefix stays byte-stable, and a tool-definition fingerprint watchdog warns you when a single changed byte kills the cache.
 - **A memory closed loop** — per-anchor echo measurement → silent-compliance judging → re-injection of ignored anchors on the next turn. In our survey, no other open project closes this full loop (see [docs/related-work.md](docs/related-work.md)).
 
+### Why not LLM-summarize old turns?
+
+We measured it: **[llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)** (4 findings in `FINDINGS.md`, one of them caused a production rollback).
+
+- **Prompt choice dominates.** A "denser" rewrite prompt that won 1.7× on a synthetic A/B dropped fact recall from **56.0%** to **27.1%–39.5%** on six real documents. Deleting one clause ("extract only: do not answer the question") produced a 9-token fragment and a chat-style reply where a 4,000-token digest belonged.
+- **At 3:1, 59% fact recall did not hurt accuracy** (87.5% raw vs 91.7% digest) — but the ~3% of documents where the digest collapses cost everything (0/8 vs 6/8 for the truncation fallback). Guard failure, not the ratio.
+- **A digest is an amortisation decision**: ~14 s (~CNY 0.024) per 12k-token chunk, cached by content hash; end-to-end speedup 1.87×–2.55× at 14k–60k.
+- **The local economics do not close**: digest + local is only 21% cheaper than a cache-enabled cheap cloud model.
+
+The measurement harness now lives in [`bench/fidelity_bench.py`](bench/fidelity_bench.py) — run it on your own documents before trusting any compression prompt (exit 1 on low recall, a collapsed digest, or ratio too high).
+
 ## Built for weak local models that fall into loops
 
 A 35B-class model running locally (we use **qwen4-35b-a3b on llama.cpp**) tends to repeat itself verbatim when thinking is off and temperature is low. In an agent loop it can fire the same command twenty times and still make no progress. Prompting does not fix a decoding loop; the proxy sits where it can see and cut it.
@@ -258,6 +269,8 @@ python test_v2_units.py
 
 1052 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
 
+Fidelity harness (optional, needs an API endpoint and key): `python bench/fidelity_bench.py --corpus <dir>` — see [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity) for corpus format and thresholds.
+
 ## Configuration knobs (excerpt)
 
 | Variable | Meaning |
@@ -283,6 +296,7 @@ Most day-to-day settings live in the GUI (profiles, ratio, task mode, window, ro
 | [arXiv 2611.04169](https://arxiv.org/abs/2611.04169) | same-key conflicting facts as a primary long-context failure mode; conflict-source scan (3.42) |
 | REMORY, [arXiv 2610.11287](https://arxiv.org/abs/2610.11287) | paired-judge protocol for the first action after re-injection (`first_action_eval.py`) |
 | [LLMLingua-2](https://arxiv.org/abs/2403.12968) | force-reserve idea behind deterministic fidelity backfill |
+| [longctx 对任务模型的帮助](docs/任务模型收益说明.md) | evidence tiers and prefix-stable replay write-up (moved in from longctx-suite v2.9) |
 
 The loop breaker (3.48 / 3.49) is **not** paper-derived. It is an engineering response to decoding loops observed in local 35B-class models; we do not claim research novelty for it.
 
