@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.61-dev"
+PROXY_VERSION = "3.62-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -5413,7 +5413,8 @@ def routing_send_policy(body: dict) -> str | None:
 # 段间查插话队列（POST /proxy/duplex/inject）；有插话→拼到尾部续写。
 _DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40,
                     "barge_in": True, "sentence_boundary": True,
-                    "chunk_slack": 24, "prewarm": True}
+                    "chunk_slack": 24, "prewarm": True,
+                    "keep_reasoning": False}
 
 
 def duplex_cfg() -> dict:
@@ -5438,6 +5439,8 @@ def duplex_cfg() -> dict:
             cfg["chunk_slack"] = cs
         if isinstance(d.get("prewarm"), bool):
             cfg["prewarm"] = d["prewarm"]
+        if isinstance(d.get("keep_reasoning"), bool):
+            cfg["keep_reasoning"] = d["keep_reasoning"]
     return cfg
 
 
@@ -5915,9 +5918,11 @@ class Handler(BaseHTTPRequestHandler):
         chunk_slack = int(dcfg.get("chunk_slack", 24) or 0)
         loop_on = bool(loop_cfg().get("guard", LOOP_GUARD))
         prewarm = dcfg.get("prewarm", True) is not False
+        keep_reasoning = dcfg.get("keep_reasoning", False) is True
         cancel = infl["cancel"] if infl else None
         base_msgs = list(data.get("messages") or [])
         all_text = ""
+        all_reason = ""
         model_name = str(data.get("model") or "")
         last_id = ""
         u_tail = b""
@@ -6013,6 +6018,7 @@ class Handler(BaseHTTPRequestHandler):
                     pre_th.start()
                 buf = b""
                 it_text = ""
+                it_reason = ""
                 finish = None
                 got_done = False
                 hit_chunk = False
@@ -6065,6 +6071,9 @@ class Handler(BaseHTTPRequestHandler):
                                 ct = d.get("content")
                                 if isinstance(ct, str) and ct:
                                     it_text += ct
+                                rc = d.get("reasoning_content")
+                                if isinstance(rc, str) and rc:
+                                    it_reason += rc
                             out = (b"data: " + json.dumps(obj, ensure_ascii=False)
                                    .encode("utf-8") + b"\n\n")
                             _wout(out)
@@ -6102,6 +6111,8 @@ class Handler(BaseHTTPRequestHandler):
                         log(f"  [{tag}] duplex 段{part_i} 预热下一段连接 "
                             f"{pre_slot.get('ms')} ms")
                 all_text += it_text
+                if keep_reasoning and it_reason:
+                    all_reason = (all_reason + it_reason)[-2000:]
                 if hit_loop:
                     _before = len(all_text)
                     all_text, _ = _duplex_strip_loop(all_text)
@@ -6131,6 +6142,9 @@ class Handler(BaseHTTPRequestHandler):
                 if hit_loop:
                     note += ("\n[longctx:duplex] 上一段出现重复循环，已切断并丢弃重复部分；"
                              "不要重复已经说过的话，换一种说法往下写。")
+                if keep_reasoning and all_reason:
+                    note += ("\n[longctx:duplex] 你上一段已经思考过（节选，不要重复思考）："
+                             + all_reason[-1200:])
                 msgs = list(base_msgs) + [
                     {"role": "assistant", "content": all_text},
                     {"role": "user", "content": note},
