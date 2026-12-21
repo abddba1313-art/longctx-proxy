@@ -511,6 +511,12 @@ TR.update({
     '提醒第N次': 'Note at #N',
     '叫停第N次': 'Stop at #N',
     '自检': 'Self-test',
+    '双工切片': 'Duplex slicing',
+    '双工切片参数': 'Duplex slicing options',
+    '段token': 'Chunk tokens',
+    '最多段': 'Max chunks',
+    '（流式回答按正文 token 切段续写；插话：POST /proxy/duplex/inject）':
+        '(Streaming replies are cut by content tokens and continued; interject: POST /proxy/duplex/inject)',
     '防重复（空=不设，仅本地引擎）': 'Anti-repetition (empty = off, local engine only)',
     '存在惩罚': 'Presence penalty',
     '频率惩罚': 'Frequency penalty',

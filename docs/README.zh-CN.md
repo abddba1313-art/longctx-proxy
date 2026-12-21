@@ -8,7 +8,7 @@
 
 它放在你的聊天客户端（Cherry Studio，或任何 OpenAI 兼容应用）和任意 LLM API 之间，**持续监测长对话里模型还记得多少**（echo/probe 召回监测、基线曲线、快照回滚、召回审计）；需要时再把长对话压缩到窗口装得下的长度，**不打碎前缀 / KV 缓存**。
 
-GUI 5.1.8 · 代理 3.52 · Python 3.10+ · 以 Windows 为主 · Apache-2.0
+GUI 5.2.1 · 代理 3.57 · Python 3.10+ · 以 Windows 为主 · Apache-2.0
 
 ---
 
@@ -112,14 +112,30 @@ longctx-proxy 就是围绕这两点造的：
 
 **路由与控制**
 - 多上游配置：压缩模型与任务模型分开；本地引擎 + 云端 API 混搭。
-- 采样接管（temperature/top_p/top_k/seed）、思考档位覆盖、max_tokens 限幅。
+- 采样接管（temperature/top_p/top_k/seed）、思考档位覆盖、max_tokens 限幅——3.56 起对云端路由同样生效（顶层 `enable_thinking` + `reasoning_effort`）。
+- 双工切片：流式回答按段切分，段间可插话，打断时带上已说片段续写。
 - 按模型分时段计价、成本顾问、KPI 历史。
 - 国际化：中 / 英界面。
 
 **工程**
-- 1052 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
+- 1083 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
 - 320k / 600k token 窗口压测。
 - 429/5xx 退避与节流处理；逐请求 dump 对供审计。
+
+## 双工切片：模型还在说的时候就能插话
+
+普通流式请求是一条长回答，想打断只能取消。打开双工模式后，代理把回答切成一段段，每段边界都是一个可注入新输入的检查点——客户端收到的仍是一条连续 SSE 流。
+
+- **按正文 token 切段，不压 max_tokens。** 代理只数 `content` 的 token（reasoning 照常转发、不参与计数），到 `chunk_tokens` 就主动关掉上游连接切段；因为不压 `max_tokens`，开思考的模型也能跑。
+- **段间注入。** 每个后续段 = 基础 messages + assistant(已说全部文本) + user(注记)。队列里有插话时注记是 `[longctx:duplex] 用户在你说话时插话：…`；否则让模型接着已说内容写，并在原请求答完后自然收尾（不重复已经说过的部分）。
+- **带已说片段的打断（3.53）。** `send_policy=interrupt` 时新消息立刻掐断在途流，新请求带上旧问 + 用户已经看到的已说片段（默认最多 4000 字，`PROXY_INTERRUPT_PARTIAL_CHARS`），模型接着往下讲而不是从头重说；`PROXY_INTERRUPT_PARTIAL=0` 回到只带旧问。
+- **插话端点。** `POST /proxy/duplex/inject`，body 为 `{"key":"<会话键>"}` 或 `{"conv":[前两条消息]}` 再加 `"text"`，返回 `{"ok":..., "queued": n}`；文本在下一个段边界被取走。
+- **配置**（`routing.json`，每次请求热读；GUI：发送策略 → 双工切片）：
+  `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40}}`——`chunk_tokens` 8..2000（默认 80）、`max_chunks` 1..500（默认 40），坏值回落默认。GUI 5.2.1 的「双工切片」档 = duplex 开 + `send_policy=interrupt`。
+
+实测（qwen3.8-flash，思考档 high，上限 40 段）：加「答完就收尾」提示语前 chunk 80 跑成 3136 字 / 40 段 / 598 秒；加后 chunk 80 → 851 字 / 10 段 / 149 秒，chunk 160 → 608 字 / 3 段 / 48 秒，chunk 320 → 553 字 / 1 段 / 22 秒。
+
+边界：仅 stream=true；每段 prompt 随已说文本增长；插话只能走 inject 端点；duplex 默认关。3.56 起思考档/采样接管对云端路由同样生效（云端写顶层 `enable_thinking` + `reasoning_effort`，不塞 `chat_template_kwargs`）。
 
 ## 架构
 
@@ -267,7 +283,7 @@ python -m longctx_mcp.server
 python test_v2_units.py
 ```
 
-1052 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
+1083 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
 
 保真度 harness（可选，需 API 端点 + Key）：`python bench/fidelity_bench.py --corpus <dir>` —— 语料格式与阈值见 [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)。
 

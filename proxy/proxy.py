@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.52-dev"
+PROXY_VERSION = "3.57-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -3424,6 +3424,10 @@ _cut_local = threading.local()
 # （参照 Qoder 主程序：新消息掐旧轮、旧问留在历史里、新轮看着两条一起答；
 # 启动器 exe 只是引导壳，不处理消息）。0=还原 3.38 的纯掐断（旧回答作废、不补任务）。
 INTERRUPT_MERGE = _env("PROXY_INTERRUPT_MERGE", "1") == "1"
+# 3.53：打断合并还要带上"已说片段"——被掐断那轮已经输出、用户已看到的部分。
+# 文字和语音不同：已显示的收不回，不回带的话模型会从头重说。0=还原只带旧问。
+INTERRUPT_PARTIAL = _env("PROXY_INTERRUPT_PARTIAL", "1") == "1"
+INTERRUPT_PARTIAL_MAX = int(_env("PROXY_INTERRUPT_PARTIAL_CHARS", "4000"))
 # 3.40 C：摘要行边界清理 + 补录按源行号归位（确定性、零模型调用）。
 # 0=还原 3.39 的裸摘要（行中截断残片 + 补录尾挂乱序）。
 DIGEST_LINECLEAN = _env("PROXY_DIGEST_LINECLEAN", "1") == "1"
@@ -5135,21 +5139,24 @@ def thinking_level() -> str | None:
 
 
 def thinking_override_for(body: dict, upstream_url: str) -> str | None:
-    """这条请求该不该统一档位。只改发往本地引擎的任务请求：压缩请求自己关思考
-    （_force_no_thinking），监控直通的本分是如实，云端不认这些字段——三者都不碰。"""
+    """这条请求该不该统一思考档位（3.56）：凡经代理的任务请求都管——本地引擎与
+    云端路由一样（用户 2026-12-21 定：只要通过 longctx 路由就该 longctx 负责管理）。
+    只排除压缩请求（自己关思考）与 monitor 直通。"""
     level = thinking_level()
     if not level or TASK_MODE == "monitor" or _is_summarization(body):
         return None
-    return level if _local_upstream(upstream_url) else None
+    return level
 
 
-def apply_thinking_level(body: dict, level: str) -> list[str]:
+def apply_thinking_level(body: dict, level: str, cloud: bool = False) -> list[str]:
     """删掉客户端自带的思考拼法，换成统一档；返回改过的字段名供日志。
 
-    引擎认的拼法（serve/frontend.py）：顶层 reasoning_effort / reasoning.effort /
-    chat_template_kwargs 里的 enable_thinking、reasoning_effort；Anthropic 风格的
-    thinking、output_config 也一并清掉，免得哪条路径又把它读回去。
-    none = 关思考：同时删掉 reasoning_budget_tokens（max_think 注入的预算），
+    本地引擎：chat_template_kwargs.enable_thinking（none=关）+ reasoning_effort。
+    云端路由（cloud=True，3.56 起同样是 longctx 管）：顶层 enable_thinking（bool）+
+    reasoning_effort（none/low/medium/high）——实测百炼 qwen3.8-flash 两者都认；
+    chat_template_kwargs 属于本地引擎拼法，云端不塞（客户端带的也削掉）。
+    Anthropic 风格 thinking / output_config 一并清掉，免得被别的路径读回去。
+    none = 关思考：本地同时删掉 reasoning_budget_tokens（max_think 注入的预算），
     否则 Anthropic 路径会把"有预算"当成"要思考"。
     """
     changed = []
@@ -5164,7 +5171,16 @@ def apply_thinking_level(body: dict, level: str) -> list[str]:
             if key in kw:
                 del kw[key]
                 changed.append(f"chat_template_kwargs.{key}")
-        body["chat_template_kwargs"] = kw
+        if kw or not cloud:
+            body["chat_template_kwargs"] = kw
+        else:
+            body.pop("chat_template_kwargs", None)
+    if cloud:
+        body["enable_thinking"] = (level != "none")
+        body["reasoning_effort"] = level
+        changed.append(f"enable_thinking={body['enable_thinking']}")
+        changed.append(f"reasoning_effort={level}")
+        return changed
     if level == "none":
         if "reasoning_budget_tokens" in body:
             del body["reasoning_budget_tokens"]
@@ -5324,11 +5340,11 @@ def loop_cfg() -> dict:
 
 
 def _routing_task_request(body: dict, upstream_url: str | None = None) -> bool:
-    """接管只碰发往本地引擎的任务请求——与思考闸同一作用域：压缩请求自己的
-    参数、monitor 直通的本分、云端不认的字段，三者都不碰。upstream_url 传
-    路由行的 base_url（逐请求路由可能指云端），缺省用全局 UPSTREAM。"""
-    return (TASK_MODE != "monitor" and not _is_summarization(body)
-            and _local_upstream(upstream_url or UPSTREAM))
+    """任务请求判定（3.56）：凡经代理的普通任务请求都算——本地引擎与云端路由
+    同管（用户 2026-12-21 定：“只要通过 longctx 路由就该 longctx 负责管理”）。
+    只排除 monitor 直通与压缩摘要请求（longctx 自己的内部请求）；
+    upstream_url 参数保留兼容（不再用它判本地/云端）。"""
+    return TASK_MODE != "monitor" and not _is_summarization(body)
 
 
 def _routing_num(conf: dict, key: str, lo: float, hi: float,
@@ -5390,10 +5406,59 @@ def routing_send_policy(body: dict) -> str | None:
     return p
 
 
+# ---- 3.54 文字双工·改动②：duplex 切片时钟 ----
+# routing.json 的 duplex 段（热读）：
+#   {"enabled": bool, "chunk_tokens": int, "max_chunks": int}
+# 打开后，stream 聊天请求在代理内循环多段上游：每段 max_tokens=chunk_tokens，
+# 段间查插话队列（POST /proxy/duplex/inject）；有插话→拼到尾部续写。
+_DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40}
+
+
+def duplex_cfg() -> dict:
+    """3.54：routing.json 的 duplex 段；坏值回落默认。"""
+    cfg = dict(_DUPLEX_DEFAULTS)
+    d = routing_conf().get("duplex")
+    if isinstance(d, dict):
+        if isinstance(d.get("enabled"), bool):
+            cfg["enabled"] = d["enabled"]
+        ct = d.get("chunk_tokens")
+        if isinstance(ct, int) and not isinstance(ct, bool) and 8 <= ct <= 2000:
+            cfg["chunk_tokens"] = ct
+        mc = d.get("max_chunks")
+        if isinstance(mc, int) and not isinstance(mc, bool) and 1 <= mc <= 500:
+            cfg["max_chunks"] = mc
+    return cfg
+
+
+_DUPLEX_INBOX: dict[str, list[str]] = {}
+_DUPLEX_INBOX_LOCK = threading.Lock()
+
+
+def duplex_inject(ckey: str, text: str) -> int:
+    """文字双工 A 流：把用户插话塞进会话的插话队列，返回队列长度。"""
+    text = (text or "").strip()
+    if not ckey or not text:
+        return 0
+    with _DUPLEX_INBOX_LOCK:
+        q = _DUPLEX_INBOX.setdefault(str(ckey), [])
+        q.append(text[:4000])
+        if len(_DUPLEX_INBOX) > 500:
+            _DUPLEX_INBOX.clear()
+            _DUPLEX_INBOX[str(ckey)] = q
+        return len(q)
+
+
+def duplex_take(ckey: str) -> str:
+    """取出该会话积攒的插话（并清空）。"""
+    with _DUPLEX_INBOX_LOCK:
+        q = _DUPLEX_INBOX.pop(str(ckey), None)
+    return "\n".join(q)[:8000] if q else ""
+
+
 def routing_hide_thinking(upstream_url: str | None = None) -> bool:
-    """响应流里的思考内容是否剥掉（8080 面板 Show thinking 的路由版）。"""
-    return (bool(routing_conf().get("hide_thinking")) and TASK_MODE != "monitor"
-            and _local_upstream(upstream_url or UPSTREAM))
+    """响应流里的思考内容是否剥掉（8080 面板 Show thinking 的路由版）。
+    3.56：本地/云端路由都管（只要通过 longctx 路由）。"""
+    return (bool(routing_conf().get("hide_thinking")) and TASK_MODE != "monitor")
 
 
 def _last_user_question(msgs: list) -> str:
@@ -5410,8 +5475,10 @@ def _last_user_question(msgs: list) -> str:
     return ""
 
 
-def _interrupt_merge(body: dict, old_q: str) -> bool:
+def _interrupt_merge(body: dict, old_q: str, old_out: str = "") -> bool:
     """3.39 打断档新语义：新消息显式带上旧问的要求，两条参考着完成。
+    3.53：被掐断那轮已经输出、用户已看到的片段（old_out）也一并带上——文字
+    和语音不同，已显示的收不回，不回带模型就会从头重说。
     只追加在尾部最后一条 user 上——头部字节不动，前缀缓存不受影响。
     参照 Qoder 主程序：新消息掐旧轮、旧问留在历史里、新轮看着两条一起答。"""
     msgs = body.get("messages")
@@ -5419,6 +5486,14 @@ def _interrupt_merge(body: dict, old_q: str) -> bool:
         return False
     note = (f"\n\n[longctx:interrupt] 上一轮被中断、尚未答完的问题：{old_q}\n"
             f"请把上面这个问题与本轮问题一起完成，两条互相参考，不要只答本轮。")
+    part = (old_out or "").strip() if INTERRUPT_PARTIAL else ""
+    if part:
+        if len(part) > INTERRUPT_PARTIAL_MAX:
+            part = part[-INTERRUPT_PARTIAL_MAX:]
+        note += (f"\n你在被中断前已经输出、用户已经看到的内容（不要原文重复）：\n"
+                 f"{part}\n"
+                 f"用户没等你答完就发了本轮消息：若是在补充/改口，按用户插话调整；"
+                 f"否则接着上面已说内容往下讲，不要从头重说。")
     for m in reversed(msgs):
         if not isinstance(m, dict) or m.get("role") != "user":
             continue
@@ -5451,6 +5526,7 @@ def _policy_acquire(ckey: str, policy: str, tag: str, question: str = "") -> dic
     rec = {"cancel": threading.Event(), "done": threading.Event(), "q": question}
     if policy == "interrupt" and prev is not None:
         rec["merge_q"] = prev.get("q", "")
+        rec["merge_out"] = prev.get("out", "")
     with _INFLIGHT_LOCK:
         _INFLIGHT[ckey] = rec
         if len(_INFLIGHT) > 256:
@@ -5767,6 +5843,201 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _forward_duplex(self, method: str, path: str, body: bytes, data: dict,
+                        ckey: str | None, route: dict | None, infl,
+                        tag: str, dcfg: dict, usage_sink: dict | None):
+        """3.54 文字双工·改动②：切片时钟（duplex）。
+
+        一个客户端 stream 请求 → 代理内循环多段上游：每段 max_tokens=chunk_tokens；
+        段结束查插话队列（POST /proxy/duplex/inject）——有插话就拼到尾部续写，
+        没有就让它接着说；直到 finish_reason != length 或 max_chunks。
+        对客户端只暴露一条连续 SSE：中间段的 finish_reason 清成 null、[DONE] 扣住，
+        循环结束补一个 finish_reason=stop 终块 + [DONE]。
+        """
+        if route:
+            key = str(route.get("api_key") or "") or UP_API_KEY
+            prefix = parse_upstream(route["base_url"])[3]
+        else:
+            key = UP_API_KEY
+            prefix = UP_PREFIX
+        target_path = join_upstream_path(prefix, path)
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection",
+                                        "accept-encoding")}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        chunk_tokens = int(dcfg.get("chunk_tokens") or 80)
+        max_chunks = int(dcfg.get("max_chunks") or 40)
+        cancel = infl["cancel"] if infl else None
+        base_msgs = list(data.get("messages") or [])
+        all_text = ""
+        model_name = str(data.get("model") or "")
+        last_id = ""
+        u_tail = b""
+        c_tail = b""
+        msgs = list(base_msgs)
+
+        def _wout(b: bytes) -> None:
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b))
+            self.wfile.flush()
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            for part_i in range(1, max_chunks + 1):
+                if cancel is not None and cancel.is_set():
+                    break
+                up = dict(data)
+                up["messages"] = msgs
+                up["stream"] = True
+                # 3.55：不再把 max_tokens 压到 chunk——思考会把预算吃光、正文为空。
+                # 切段改看正文：it_text 的 token 数到 chunk_tokens 就主动关上游连接。
+                upbody = json.dumps(up, ensure_ascii=False).encode("utf-8")
+                if DUMP_DIR and ckey:
+                    _dump_outbound(ckey, upbody)
+                h = dict(headers)
+                h["Content-Length"] = str(len(upbody))
+                conn = None
+                try:
+                    conn = route_conn(route)[0] if route else upstream_conn(3600)
+                    conn.request("POST", target_path, body=upbody, headers=h)
+                    resp = conn.getresponse()
+                except Exception as exc:
+                    log(f"  [{tag}] duplex 段{part_i} 上游连接失败：{exc}")
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                    break
+                if resp.status >= 400:
+                    try:
+                        raw = resp.read()
+                    except Exception:
+                        raw = b""
+                    log(f"  [{tag}] duplex 段{part_i} 上游 {resp.status}: "
+                        f"{raw[:200]!r}")
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    break
+                buf = b""
+                it_text = ""
+                finish = None
+                got_done = False
+                hit_chunk = False
+                try:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            break
+                        ch = (resp.read1(8192) if hasattr(resp, "read1")
+                              else resp.read(8192))
+                        if not ch:
+                            break
+                        if usage_sink is not None:
+                            found, u_tail = scan_usage_chunk(u_tail, ch)
+                            if found:
+                                usage_sink["prompt_tokens"] = found
+                            hit, made, c_tail = scan_cache_chunk(c_tail, ch)
+                            if hit is not None:
+                                usage_sink["cached_tokens"] = hit
+                            if made is not None:
+                                usage_sink["cache_created_tokens"] = made
+                        buf += ch
+                        while b"\n" in buf:
+                            line, buf = buf.split(b"\n", 1)
+                            ln = line.rstrip(b"\r")
+                            if not ln.strip() or not ln.startswith(b"data:"):
+                                continue
+                            payload = ln[5:].strip()
+                            if payload == b"[DONE]":
+                                got_done = True
+                                continue
+                            try:
+                                obj = json.loads(payload.decode("utf-8", "replace"))
+                            except Exception:
+                                continue
+                            if not isinstance(obj, dict):
+                                continue
+                            if obj.get("id"):
+                                last_id = str(obj["id"])
+                            if obj.get("model"):
+                                model_name = str(obj["model"])
+                            for c in obj.get("choices") or []:
+                                if not isinstance(c, dict):
+                                    continue
+                                if c.get("finish_reason"):
+                                    finish = c.get("finish_reason")
+                                    c["finish_reason"] = None
+                                d = c.get("delta") or {}
+                                ct = d.get("content")
+                                if isinstance(ct, str) and ct:
+                                    it_text += ct
+                            out = (b"data: " + json.dumps(obj, ensure_ascii=False)
+                                   .encode("utf-8") + b"\n\n")
+                            _wout(out)
+                            if it_text and count_tokens(it_text) >= chunk_tokens:
+                                hit_chunk = True
+                                break
+                        if hit_chunk:
+                            break
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                all_text += it_text
+                if cancel is not None and cancel.is_set():
+                    break
+                if not hit_chunk:
+                    if finish and finish != "length":
+                        break
+                    if finish is None and got_done:
+                        break
+                # 段间：A 流插话队列
+                inter = duplex_take(ckey) if ckey else ""
+                if not it_text and not inter:
+                    log(f"  [{tag}] duplex 段{part_i} 无正文可续，结束")
+                    break
+                if inter:
+                    note = ("[longctx:duplex] 用户在你说话时插话：" + inter
+                            + "\n请先回应用户的插话（若在补充/改口就据此调整）；"
+                              "然后接着上面已说的内容继续，直到原请求答完就自然收尾"
+                              "（不要为了续写另起新内容），不要重复已经说过的话。")
+                else:
+                    note = ("[longctx:duplex] 请接着上面已说的内容继续完成原请求；"
+                            "原请求已经答完就自然收尾，不要为了续写另起新内容，"
+                            "不要重复已经说过的部分。")
+                msgs = list(base_msgs) + [
+                    {"role": "assistant", "content": all_text},
+                    {"role": "user", "content": note},
+                ]
+                log(f"  [{tag}] duplex 段{part_i} 完（"
+                    f"{'切段' if hit_chunk else 'finish=' + str(finish)}），"
+                    f"已说 {len(all_text)} 字"
+                    + (f"，插话 {len(inter)} 字" if inter else ""))
+            if not (cancel is not None and cancel.is_set()):
+                final_obj = {"id": last_id or "chatcmpl-duplex",
+                             "object": "chat.completion.chunk",
+                             "created": int(time.time()),
+                             "model": model_name,
+                             "choices": [{"index": 0, "delta": {},
+                                          "finish_reason": "stop"}]}
+                _wout(b"data: " + json.dumps(final_obj, ensure_ascii=False)
+                      .encode("utf-8") + b"\n\n")
+                _wout(b"data: [DONE]\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
+                OSError):
+            pass
+        finally:
+            if usage_sink is not None:
+                usage_sink["text"] = all_text
+
     # ---- 路由 ----
     def do_GET(self):
         if self.path.startswith("/proxy/"):
@@ -5795,6 +6066,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self._body()
+        if self.path.split("?")[0] == "/proxy/duplex/inject":
+            # 3.54 文字双工·改动②：A 流插话入口（不另起一轮，塞进队列等段间取）。
+            # 认得两种定位：{"key": "<ckey>"} 或 {"conv": [前两条消息]}。
+            try:
+                j = json.loads(body.decode("utf-8"))
+                text = str(j.get("text") or "").strip()
+                ck = str(j.get("key") or "").strip()
+                if not ck and isinstance(j.get("conv"), list):
+                    ck = conversation_key(j["conv"])
+                n = duplex_inject(ck, text)
+                self._send(200, json.dumps({"ok": bool(n), "queued": n},
+                                           ensure_ascii=False).encode("utf-8"))
+            except Exception as exc:
+                self._send(400, json.dumps({"error": str(exc)},
+                                           ensure_ascii=False).encode("utf-8"))
+            return
         if self.path.split("?")[0] in ("/v1/chat/completions", "/chat/completions"):
             ckey = None
             route = None
@@ -5822,9 +6109,16 @@ class Handler(BaseHTTPRequestHandler):
                         # 3.39 打断=旧问并入新消息尾部，两条参考着完成；
                         # 只动尾部最后一条 user，头部字节与前缀缓存不受影响。
                         mq = infl.pop("merge_q", "")
-                        if mq and INTERRUPT_MERGE and _interrupt_merge(data, mq):
+                        mo = infl.pop("merge_out", "")
+                        if mq and INTERRUPT_MERGE and _interrupt_merge(data, mq, mo):
                             log(f"  [{tag}] 发送策略 interrupt：旧问并入新消息尾部"
-                                f"（{len(mq)} 字），两条参考着完成")
+                                f"（{len(mq)} 字，已说片段 {len((mo or '').strip())} 字），"
+                                f"两条参考着完成")
+                            # 3.53 修 3.39 暗坑：_interrupt_merge 只改 data，而 body
+                            # 只在「transform 前后 snapshot 不等」时才重发。transform
+                            # 原样返回（没超阈值、没夹 max_tokens）时 body 还是合并前
+                            # 的旧字节→旧问/已说片段根本发不出去。这里立刻重序列化。
+                            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                     snapshot = json.dumps(data, ensure_ascii=False, sort_keys=True)
                     before, after = transform(data, tag)
                     # 实况：压缩后实际发给任务模型的正文/工具/合计（R21）
@@ -5878,12 +6172,13 @@ class Handler(BaseHTTPRequestHandler):
                         #  here 重算 conv 会漂移导致 _calib 落空（与 reset 同教训）。
                         _apply_max_think(data, tag, mt, conv=ckey,
                                          raise_max=not rt_max_set)
-                    # 5.0.5 思考级别统一闸：GUI 选档写文件，这里逐请求读（mtime
-                    # 缓存），删客户端自带档位换成统一档。改档不用重启代理。
-                    lvl = thinking_override_for(
-                        data, (route or {}).get("base_url") or UPSTREAM)
+                    # 5.0.5 思考级别统一闸（3.56 起本地/云端路由都管）：GUI 选档写文件，
+                    # 这里逐请求读（mtime 缓存），删客户端自带档位换成统一档。
+                    _rt_url = (route or {}).get("base_url") or UPSTREAM
+                    lvl = thinking_override_for(data, _rt_url)
                     if lvl:
-                        lv_changed = apply_thinking_level(data, lvl)
+                        lv_changed = apply_thinking_level(
+                            data, lvl, cloud=not _local_upstream(_rt_url))
                         if lv_changed:
                             log(f"  [{tag}] thinking level -> {lvl} "
                                 f"({', '.join(lv_changed)})")
@@ -5917,15 +6212,29 @@ class Handler(BaseHTTPRequestHandler):
             if DUMP_DIR and ckey:
                 _dump_outbound(ckey, body)
             try:
-                self._forward("POST", self.path, body, sink if ckey else None,
-                              route=route,
-                              cancel=infl["cancel"] if infl else None,
-                              hide_thinking=routing_hide_thinking(
-                                  (route or {}).get("base_url") or UPSTREAM),
-                              conv=ckey)
+                _dcfg = duplex_cfg()
+                if (_dcfg["enabled"] and data.get("stream")
+                        and _routing_task_request(data)):
+                    # 3.54 文字双工·改动②：切片时钟（代理内循环多段上游，段间查插话）
+                    self._forward_duplex("POST", self.path, body, data, ckey,
+                                         route, infl, tag, _dcfg, sink)
+                else:
+                    self._forward("POST", self.path, body, sink if ckey else None,
+                                  route=route,
+                                  cancel=infl["cancel"] if infl else None,
+                                  hide_thinking=routing_hide_thinking(
+                                      (route or {}).get("base_url") or UPSTREAM),
+                                  conv=ckey)
             finally:
                 # 3.33：无论成败都注销在途登记，后来者才能继续排队/被掐
                 if infl is not None:
+                    # 3.53：把本轮已经输出、用户已看到的部分挂回在途登记，
+                    # 等着的后来者从 merge_out 取。必须写在 _policy_release 前
+                    # （release 的 done.set 会立刻放醒等待方）。
+                    try:
+                        infl["out"] = sink.get("text") or ""
+                    except Exception:
+                        pass
                     _policy_release(ckey, infl)
             if ckey:
                 # 3.34：命中读数跟着实测 usage 一起挂上会话实况（GUI 两秒读一次
