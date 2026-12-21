@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.59-dev"
+PROXY_VERSION = "3.60-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -5486,6 +5486,15 @@ def _duplex_sentence_end(text: str) -> bool:
     return False
 
 
+def _duplex_strip_loop(text: str) -> tuple[str, bool]:
+    """3.60：duplex 段内重复循环——剔除重复尾（保留第一次），返回 (清理后文本, 是否命中)。"""
+    sig = loop_signature(text)
+    if not sig:
+        return text, False
+    c, k = sig
+    return text[:len(text) - (k - 1) * c], True
+
+
 def routing_hide_thinking(upstream_url: str | None = None) -> bool:
     """响应流里的思考内容是否剥掉（8080 面板 Show thinking 的路由版）。
     3.56：本地/云端路由都管（只要通过 longctx 路由）。"""
@@ -5902,6 +5911,7 @@ class Handler(BaseHTTPRequestHandler):
         barge_in = dcfg.get("barge_in", True) is not False
         sent_bound = dcfg.get("sentence_boundary", True) is not False
         chunk_slack = int(dcfg.get("chunk_slack", 24) or 0)
+        loop_on = bool(loop_cfg().get("guard", LOOP_GUARD))
         cancel = infl["cancel"] if infl else None
         base_msgs = list(data.get("messages") or [])
         all_text = ""
@@ -5964,6 +5974,7 @@ class Handler(BaseHTTPRequestHandler):
                 got_done = False
                 hit_chunk = False
                 hit_barge = False
+                hit_loop = False
                 try:
                     while True:
                         if cancel is not None and cancel.is_set():
@@ -6014,6 +6025,12 @@ class Handler(BaseHTTPRequestHandler):
                             out = (b"data: " + json.dumps(obj, ensure_ascii=False)
                                    .encode("utf-8") + b"\n\n")
                             _wout(out)
+                            # 3.60 循环护栏：段内出现周期重复→立刻切段，段后剔除重复尾
+                            if loop_on and it_text:
+                                if loop_signature(all_text + it_text):
+                                    hit_chunk = True
+                                    hit_loop = True
+                                    break
                             if it_text:
                                 _tok_n = count_tokens(it_text)
                                 # 3.59 句边界：到 chunk_tokens 后等句末标点/换行再切，最多多等 chunk_slack
@@ -6036,6 +6053,11 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 all_text += it_text
+                if hit_loop:
+                    _before = len(all_text)
+                    all_text, _ = _duplex_strip_loop(all_text)
+                    log(f"  [{tag}] duplex 段{part_i} 循环切断，剔除重复尾 "
+                        f"{_before - len(all_text)} 字")
                 if cancel is not None and cancel.is_set():
                     break
                 if not hit_chunk:
@@ -6057,6 +6079,9 @@ class Handler(BaseHTTPRequestHandler):
                     note = ("[longctx:duplex] 请接着上面已说的内容继续完成原请求；"
                             "原请求已经答完就自然收尾，不要为了续写另起新内容，"
                             "不要重复已经说过的部分。")
+                if hit_loop:
+                    note += ("\n[longctx:duplex] 上一段出现重复循环，已切断并丢弃重复部分；"
+                             "不要重复已经说过的话，换一种说法往下写。")
                 msgs = list(base_msgs) + [
                     {"role": "assistant", "content": all_text},
                     {"role": "user", "content": note},
@@ -6065,7 +6090,8 @@ class Handler(BaseHTTPRequestHandler):
                     f"{'切段' if hit_chunk else 'finish=' + str(finish)}），"
                     f"已说 {len(all_text)} 字"
                     + (f"，插话 {len(inter)} 字" if inter else "")
-                    + ("，插话切断" if hit_barge else ""))
+                    + ("，插话切断" if hit_barge else "")
+                    + ("，循环切断" if hit_loop else ""))
             if not (cancel is not None and cancel.is_set()):
                 final_obj = {"id": last_id or "chatcmpl-duplex",
                              "object": "chat.completion.chunk",
