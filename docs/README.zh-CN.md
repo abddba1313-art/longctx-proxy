@@ -8,7 +8,7 @@
 
 它放在你的聊天客户端（Cherry Studio，或任何 OpenAI 兼容应用）和任意 LLM API 之间，**持续监测长对话里模型还记得多少**（echo/probe 召回监测、基线曲线、快照回滚、召回审计）；需要时再把长对话压缩到窗口装得下的长度，**不打碎前缀 / KV 缓存**。
 
-GUI 5.2.1 · 代理 3.60-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
+GUI 5.2.1 · 代理 3.61-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
 
 ---
 
@@ -118,7 +118,7 @@ longctx-proxy 就是围绕这两点造的：
 - 国际化：中 / 英界面。
 
 **工程**
-- 1117 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
+- 1124 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
 - 320k / 600k token 窗口压测。
 - 429/5xx 退避与节流处理；逐请求 dump 对供审计。
 
@@ -133,6 +133,7 @@ longctx-proxy 就是围绕这两点造的：
 - **插话即时切断（3.58）。** `duplex.barge_in`（默认 true）开启时，代理每解析一行 SSE 就查插话队列，有插话立刻关上游连接切段，不等段边界——模拟上游端到端（E2E）里 inject 后 0.03 秒进入下一段（关掉时 0.20 秒）。`duplex.barge_in=false` 回到只在段边界取插话。
 - **句边界切段（3.59）。** 正文 token 到 `chunk_tokens` 后等句末标点/换行再切，最多多等 `chunk_slack`（默认 24）；`sentence_boundary=false` 回到阈值即切。
 - **循环护栏接进双工（3.60）。** 段内用同一个周期重复检测（`loop_signature`）；命中即切段，下一段上下文里剔除重复尾，续写提示写明上段重复循环、不要重复。`PROXY_LOOP_GUARD=0`（或 routing.json `loop_guard.guard=false`）回到旧行为。
+- **连接预热（3.61）。** 段流式读取期间后台线程先建好下一段连接（`conn.connect()`，TCP/TLS 握手），下一段直接用；预热连接失效会重试一次新建。`duplex.prewarm=false` 关闭。
 - **配置**（`routing.json`，每次请求热读；GUI：发送策略 → 双工切片）：
   `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true, "sentence_boundary": true, "chunk_slack": 24}}`——`chunk_tokens` 8..2000（默认 80）、`max_chunks` 1..500（默认 40），坏值回落默认。GUI 5.2.1 的「双工切片」档 = duplex 开 + `send_policy=interrupt`。
 
@@ -286,7 +287,7 @@ python -m longctx_mcp.server
 python test_v2_units.py
 ```
 
-1117 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
+1124 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
 
 保真度 harness（可选，需 API 端点 + Key）：`python bench/fidelity_bench.py --corpus <dir>` —— 语料格式与阈值见 [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)。
 

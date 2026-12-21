@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.60-dev"
+PROXY_VERSION = "3.61-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -5413,7 +5413,7 @@ def routing_send_policy(body: dict) -> str | None:
 # 段间查插话队列（POST /proxy/duplex/inject）；有插话→拼到尾部续写。
 _DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40,
                     "barge_in": True, "sentence_boundary": True,
-                    "chunk_slack": 24}
+                    "chunk_slack": 24, "prewarm": True}
 
 
 def duplex_cfg() -> dict:
@@ -5436,6 +5436,8 @@ def duplex_cfg() -> dict:
         cs = d.get("chunk_slack")
         if isinstance(cs, int) and not isinstance(cs, bool) and 0 <= cs <= 200:
             cfg["chunk_slack"] = cs
+        if isinstance(d.get("prewarm"), bool):
+            cfg["prewarm"] = d["prewarm"]
     return cfg
 
 
@@ -5912,6 +5914,7 @@ class Handler(BaseHTTPRequestHandler):
         sent_bound = dcfg.get("sentence_boundary", True) is not False
         chunk_slack = int(dcfg.get("chunk_slack", 24) or 0)
         loop_on = bool(loop_cfg().get("guard", LOOP_GUARD))
+        prewarm = dcfg.get("prewarm", True) is not False
         cancel = infl["cancel"] if infl else None
         base_msgs = list(data.get("messages") or [])
         all_text = ""
@@ -5920,6 +5923,7 @@ class Handler(BaseHTTPRequestHandler):
         u_tail = b""
         c_tail = b""
         msgs = list(base_msgs)
+        pre_conn = None
 
         def _wout(b: bytes) -> None:
             self.wfile.write(b"%x\r\n%s\r\n" % (len(b), b))
@@ -5944,18 +5948,41 @@ class Handler(BaseHTTPRequestHandler):
                 h = dict(headers)
                 h["Content-Length"] = str(len(upbody))
                 conn = None
+                used_pre = False
                 try:
-                    conn = route_conn(route)[0] if route else upstream_conn(3600)
+                    if pre_conn is not None:
+                        conn, pre_conn = pre_conn, None
+                        used_pre = True
+                    else:
+                        conn = route_conn(route)[0] if route else upstream_conn(3600)
                     conn.request("POST", target_path, body=upbody, headers=h)
                     resp = conn.getresponse()
                 except Exception as exc:
-                    log(f"  [{tag}] duplex 段{part_i} 上游连接失败：{exc}")
-                    if conn is not None:
+                    if used_pre and conn is not None:
+                        # 3.61：预热的连接可能已失效（服务端 idle 断开）→ 重试一次新建
                         try:
                             conn.close()
                         except Exception:
                             pass
-                    break
+                        try:
+                            conn = route_conn(route)[0] if route else upstream_conn(3600)
+                            conn.request("POST", target_path, body=upbody, headers=h)
+                            resp = conn.getresponse()
+                        except Exception as exc2:
+                            log(f"  [{tag}] duplex 段{part_i} 上游连接失败：{exc2}")
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+                            break
+                    else:
+                        log(f"  [{tag}] duplex 段{part_i} 上游连接失败：{exc}")
+                        if conn is not None:
+                            try:
+                                conn.close()
+                            except Exception:
+                                pass
+                        break
                 if resp.status >= 400:
                     try:
                         raw = resp.read()
@@ -5968,6 +5995,22 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                     break
+                # 3.61 连接预热：读段期间后台把下一段的 TCP/TLS 连接建好（隐藏建连时间）
+                pre_slot: dict = {}
+                pre_th = None
+                if prewarm and part_i < max_chunks:
+                    def _prewarm_next(_slot=pre_slot):
+                        _t0 = time.time()
+                        try:
+                            _c = (route_conn(route)[0] if route
+                                  else upstream_conn(3600))
+                            _c.connect()
+                            _slot["conn"] = _c
+                            _slot["ms"] = round((time.time() - _t0) * 1000, 1)
+                        except Exception:
+                            _slot["conn"] = None
+                    pre_th = threading.Thread(target=_prewarm_next, daemon=True)
+                    pre_th.start()
                 buf = b""
                 it_text = ""
                 finish = None
@@ -6052,6 +6095,12 @@ class Handler(BaseHTTPRequestHandler):
                         conn.close()
                     except Exception:
                         pass
+                if pre_th is not None:
+                    pre_th.join(timeout=5)
+                    if pre_slot.get("conn") is not None:
+                        pre_conn = pre_slot["conn"]
+                        log(f"  [{tag}] duplex 段{part_i} 预热下一段连接 "
+                            f"{pre_slot.get('ms')} ms")
                 all_text += it_text
                 if hit_loop:
                     _before = len(all_text)
@@ -6108,6 +6157,11 @@ class Handler(BaseHTTPRequestHandler):
                 OSError):
             pass
         finally:
+            if pre_conn is not None:
+                try:
+                    pre_conn.close()
+                except Exception:
+                    pass
             if usage_sink is not None:
                 usage_sink["text"] = all_text
 
