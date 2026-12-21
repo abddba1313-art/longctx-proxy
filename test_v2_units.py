@@ -2452,7 +2452,7 @@ def test_kpi_time_axis():
           "_kpi_time_ticks(rows, w)" in msrc, "missing")
     check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
-          'PROXY_VERSION = "3.62-dev"' in
+          'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -2522,7 +2522,7 @@ def test_kpi_line_styles():
           "missing")
     check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
-          'PROXY_VERSION = "3.62-dev"' in
+          'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -2722,7 +2722,7 @@ def test_task_mode_monitor():
     check("monitor 已进提示表", "monitor" in proxy.TASK_MODE_HINTS)
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+          'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     check("monitor 短路在 transform 入口（摘要判定之前）",
           'if TASK_MODE == "monitor":' in psrc
           and psrc.index('if TASK_MODE == "monitor":')
@@ -2828,7 +2828,7 @@ def test_task_mode_record():
           < psrc.index("_maybe_checkpoint_reset(body, tag, final"), "order")
     check("record 已进提示表", "record" in proxy.TASK_MODE_HINTS)
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+          'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     tm = getattr(mod, "TASK_MODES", {}) if mod else {}
     check("GUI 下拉有上下文调制监测档",
           "record" in tm and tm["record"][0] == "上下文调制监测", str(list(tm)))
@@ -3037,7 +3037,7 @@ def test_kpi_model_baseline():
         check("代理 kpi 行带实际转发模型名",
               '"model": str(data.get("model") or "")' in psrc, "missing")
         check("PROXY_VERSION=3.34（代理动了 kpi 字段）",
-              'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+              'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
         check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
     finally:
         mod.proxy_dir = old_pd
@@ -3506,7 +3506,7 @@ def test_baseline_bg_collect():
               m3 is None and "（）" not in note3 and "不足" in note3, str(note3))
     check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
     check("代理已动（PROXY_VERSION 仍 3.31，版本双查）",
-          'PROXY_VERSION = "3.62-dev"' in
+          'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -4432,7 +4432,7 @@ def test_dump_hook_337():
     check("设开关且有会话才 dump",
           "if DUMP_DIR and ckey:" in psrc and "_dump_outbound(ckey, body)" in psrc)
     check("dump 写的是出站原字节", ".write_bytes(body)" in psrc)
-    check("PROXY_VERSION=3.37", 'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.37", 'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
 
 
 def test_cut_replay_338():
@@ -4452,7 +4452,7 @@ def test_cut_replay_338():
     import shutil
     import tempfile
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.38", 'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.38", 'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     check("水位重放开关默认开（PROXY_PREFIX_CUT=0 翻案）",
           'CUT_REPLAY = _env("PROXY_PREFIX_CUT", "1") == "1"' in psrc)
     check("边界按实际删除条数退", "keep_from = max(0, keep_from - removed)" in psrc
@@ -4582,7 +4582,7 @@ def test_interrupt_merge_339():
     """
     import json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.39", 'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.39", 'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     check("打断合并开关默认开（PROXY_INTERRUPT_MERGE=0 翻案）",
           'INTERRUPT_MERGE = _env("PROXY_INTERRUPT_MERGE", "1") == "1"' in psrc)
     check("调用点把旧问并入尾部（3.53 带上已说片段）",
@@ -4678,7 +4678,7 @@ def test_digest_lineclean_340():
     import shutil
     import tempfile
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.40", 'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.40", 'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     check("C 开关默认开（PROXY_DIGEST_LINECLEAN=0 翻案）",
           'DIGEST_LINECLEAN = _env("PROXY_DIGEST_LINECLEAN", "1") == "1"' in psrc)
     check("钩子在回填之后", "if DIGEST_LINECLEAN:" in psrc
@@ -4798,7 +4798,7 @@ def test_digest_defaults_341():
     """3.41：cap 地板按 token 缩放 + FACT_BACKFILL/EVIDENCE 默认关（多样本 k0 最优）。
     翻案：PROXY_DIGEST_CAP_FLOOR=400 回固定地板；PROXY_FACT_BACKFILL/EVIDENCE=1 回补录。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.41", 'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.41", 'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
     check("FACT_BACKFILL 默认关",
           'FACT_BACKFILL = _env("PROXY_FACT_BACKFILL", "0")' in psrc)
     check("EVIDENCE 默认关", 'EVIDENCE = _env("PROXY_EVIDENCE", "0")' in psrc)
@@ -5018,7 +5018,7 @@ def test_cache_no_outbound_334():
           '"ch": ct.get("hit")' in psrc and '"hr": ct.get("rate")' in psrc
           and '"cw": ct.get("made")' in psrc)
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.62-dev"' in psrc, "missing")
+          'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
 
 
 def test_gui_cache_columns_334():
@@ -5824,7 +5824,7 @@ def test_duplex_barge_358():
     """3.58：duplex 段内插话即时切断（barge-in）——配置 + peek + 接线。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("358 版本号 3.58-dev", 'PROXY_VERSION = "3.62-dev"' in psrc)
+    check("358 版本号 3.58-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
     check("358 duplex_peek 存在", "def duplex_peek" in psrc)
     check("358 段内 barge 检查接线",
           "duplex_peek(ckey)" in psrc and "hit_barge = True" in psrc)
@@ -5874,7 +5874,7 @@ def test_duplex_sentence_359():
     """3.59：duplex 句边界切段（sentence_boundary + chunk_slack）——配置 + 句末判定 + 接线。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("359 版本号 3.59-dev", 'PROXY_VERSION = "3.62-dev"' in psrc)
+    check("359 版本号 3.59-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
     check("359 _duplex_sentence_end 存在", "def _duplex_sentence_end" in psrc)
     check("359 句边界接线", "sent_bound" in psrc and "chunk_slack" in psrc
           and "_duplex_sentence_end(it_text)" in psrc)
@@ -5918,7 +5918,7 @@ def test_duplex_sentence_359():
 def test_duplex_loop_360():
     """3.60：循环护栏接进 duplex（段内重复→切段、剔除重复尾、下一段带不要重复）。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("360 版本号 3.60-dev", 'PROXY_VERSION = "3.62-dev"' in psrc)
+    check("360 版本号 3.60-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
     check("360 _duplex_strip_loop 存在", "def _duplex_strip_loop" in psrc)
     check("360 duplex 循环护栏接线",
           "loop_signature(all_text + it_text)" in psrc
@@ -5942,7 +5942,7 @@ def test_duplex_prewarm_361():
     """3.61：duplex 段间连接预热（prewarm）——配置 + 接线。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("361 版本号 3.61-dev", 'PROXY_VERSION = "3.62-dev"' in psrc)
+    check("361 版本号 3.61-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
     check("361 prewarm 配置解析", 'd.get("prewarm")' in psrc)
     check("361 预热线程接线",
           "_prewarm_next" in psrc and "pre_conn" in psrc
@@ -5975,7 +5975,7 @@ def test_duplex_reasoning_362():
     """3.62：duplex 思考跨段复用（keep_reasoning，云端有效的文本方式）。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("362 版本号 3.62-dev", 'PROXY_VERSION = "3.62-dev"' in psrc)
+    check("362 版本号 3.62-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
     check("362 keep_reasoning 配置解析", 'd.get("keep_reasoning")' in psrc)
     check("362 reasoning 累积接线",
           "it_reason += rc" in psrc and "all_reason" in psrc)
@@ -6002,6 +6002,28 @@ def test_duplex_reasoning_362():
         proxy._ROUTING_STATE.clear()
         proxy._ROUTING_STATE.update(old_state)
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_duplex_metrics_363():
+    """3.63：duplex 指标埋点（段数/段耗时/插话延迟/重复率/cache 命中进会话实况）。"""
+    psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
+    check("363 版本号 3.63-dev", 'PROXY_VERSION = "3.63-dev"' in psrc)
+    check("363 _duplex_repeat_rate 存在", "def _duplex_repeat_rate" in psrc)
+    check("363 record_duplex 存在", "def record_duplex" in psrc)
+    check("363 usage_sink 写 duplex 指标", 'usage_sink["duplex"]' in psrc)
+    check("363 do_POST 调 record_duplex",
+          'record_duplex(ckey, sink.get("duplex"))' in psrc)
+    check("363 指标字段齐全",
+          all(k in psrc for k in ("n_segments", "total_s", "seg_s",
+                                  "inject_to_next_s", "repeat_rate_4gram",
+                                  "output_chars", "cache_hit_tokens")))
+    check("363 重复率：重复串 >0.5",
+          proxy._duplex_repeat_rate("abcd" * 4) > 0.5,
+          proxy._duplex_repeat_rate("abcd" * 4))
+    check("363 重复率：无重复 0",
+          proxy._duplex_repeat_rate("abcde") == 0.0
+          and proxy._duplex_repeat_rate("") == 0.0,
+          proxy._duplex_repeat_rate("abcde"))
 
 
 if __name__ == "__main__":
@@ -6094,7 +6116,8 @@ if __name__ == "__main__":
                test_tool_loop_349, test_harness_poison_350,
                test_boilerplate_351, test_duplex_354, test_duplex_barge_358,
                test_duplex_sentence_359, test_duplex_loop_360,
-               test_duplex_prewarm_361, test_duplex_reasoning_362):
+               test_duplex_prewarm_361, test_duplex_reasoning_362,
+               test_duplex_metrics_363):
         print(f"\n[{fn.__name__}]")
         try:
             fn()

@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.62-dev"
+PROXY_VERSION = "3.63-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -2009,6 +2009,20 @@ def cache_turn_set(key: str, prompt_tokens: int | None,
         for k in sorted(_CACHE_TURN, key=lambda k: _CACHE_TURN[k]["t"])[:-40]:
             _CACHE_TURN.pop(k, None)
     return row
+
+
+def record_duplex(key: str, metrics) -> None:
+    """3.63：把本轮 duplex 指标挂到会话实况（GUI 读 proxy-stats.json）。"""
+    if not isinstance(metrics, dict):
+        return
+    with _DELTA_LOCK:
+        c = _CONV_ACTUAL.get(key)
+        if c is None:
+            return
+        c["duplex"] = dict(metrics)
+        c["t"] = time.time()
+        snap = _stats_snapshot()
+    _write_stats(snap)
 
 
 def _calib(key: str) -> float:
@@ -5500,6 +5514,15 @@ def _duplex_strip_loop(text: str) -> tuple[str, bool]:
     return text[:len(text) - (k - 1) * c], True
 
 
+def _duplex_repeat_rate(text: str, n: int = 4) -> float:
+    """3.63：duplex 指标——四字串重复率（1 - unique/total）。"""
+    s = text or ""
+    if len(s) < n + 1:
+        return 0.0
+    grams = [s[i:i + n] for i in range(len(s) - n + 1)]
+    return round(1.0 - len(set(grams)) / len(grams), 4)
+
+
 def routing_hide_thinking(upstream_url: str | None = None) -> bool:
     """响应流里的思考内容是否剥掉（8080 面板 Show thinking 的路由版）。
     3.56：本地/云端路由都管（只要通过 longctx 路由）。"""
@@ -5923,6 +5946,10 @@ class Handler(BaseHTTPRequestHandler):
         base_msgs = list(data.get("messages") or [])
         all_text = ""
         all_reason = ""
+        t_duplex0 = time.time()
+        seg_times: list = []
+        inject_lat = None
+        inter_t = None
         model_name = str(data.get("model") or "")
         last_id = ""
         u_tail = b""
@@ -5942,6 +5969,10 @@ class Handler(BaseHTTPRequestHandler):
             for part_i in range(1, max_chunks + 1):
                 if cancel is not None and cancel.is_set():
                     break
+                seg_t0 = time.time()
+                if inter_t is not None:
+                    inject_lat = round(seg_t0 - inter_t, 3)
+                    inter_t = None
                 up = dict(data)
                 up["messages"] = msgs
                 up["stream"] = True
@@ -6110,6 +6141,7 @@ class Handler(BaseHTTPRequestHandler):
                         pre_conn = pre_slot["conn"]
                         log(f"  [{tag}] duplex 段{part_i} 预热下一段连接 "
                             f"{pre_slot.get('ms')} ms")
+                seg_times.append(round(time.time() - seg_t0, 3))
                 all_text += it_text
                 if keep_reasoning and it_reason:
                     all_reason = (all_reason + it_reason)[-2000:]
@@ -6127,6 +6159,8 @@ class Handler(BaseHTTPRequestHandler):
                         break
                 # 段间：A 流插话队列
                 inter = duplex_take(ckey) if ckey else ""
+                if inter:
+                    inter_t = time.time()
                 if not it_text and not inter:
                     log(f"  [{tag}] duplex 段{part_i} 无正文可续，结束")
                     break
@@ -6178,6 +6212,15 @@ class Handler(BaseHTTPRequestHandler):
                     pass
             if usage_sink is not None:
                 usage_sink["text"] = all_text
+                usage_sink["duplex"] = {
+                    "n_segments": len(seg_times),
+                    "total_s": round(time.time() - t_duplex0, 3),
+                    "seg_s": list(seg_times),
+                    "inject_to_next_s": inject_lat,
+                    "repeat_rate_4gram": _duplex_repeat_rate(all_text),
+                    "output_chars": len(all_text),
+                    "cache_hit_tokens": usage_sink.get("cached_tokens"),
+                }
 
     # ---- 路由 ----
     def do_GET(self):
@@ -6386,6 +6429,7 @@ class Handler(BaseHTTPRequestHandler):
                 record_usage(ckey, up, hit, made)
                 # kpi 只认本轮：上游没报就写 None，绝不继承上一轮的读数
                 cache_turn_set(ckey, up, hit, made)
+                record_duplex(ckey, sink.get("duplex"))
                 if CACHE_WATCH and up and hit is not None:
                     log(f"  [{tag}] cache: hit {hit}/{up} ({hit / up:.1%})"
                         + (f", created {made}" if made else "")
