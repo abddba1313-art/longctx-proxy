@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.57-dev"
+PROXY_VERSION = "3.58-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -5411,7 +5411,8 @@ def routing_send_policy(body: dict) -> str | None:
 #   {"enabled": bool, "chunk_tokens": int, "max_chunks": int}
 # 打开后，stream 聊天请求在代理内循环多段上游：每段 max_tokens=chunk_tokens，
 # 段间查插话队列（POST /proxy/duplex/inject）；有插话→拼到尾部续写。
-_DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40}
+_DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40,
+                    "barge_in": True}
 
 
 def duplex_cfg() -> dict:
@@ -5427,6 +5428,8 @@ def duplex_cfg() -> dict:
         mc = d.get("max_chunks")
         if isinstance(mc, int) and not isinstance(mc, bool) and 1 <= mc <= 500:
             cfg["max_chunks"] = mc
+        if isinstance(d.get("barge_in"), bool):
+            cfg["barge_in"] = d["barge_in"]
     return cfg
 
 
@@ -5453,6 +5456,15 @@ def duplex_take(ckey: str) -> str:
     with _DUPLEX_INBOX_LOCK:
         q = _DUPLEX_INBOX.pop(str(ckey), None)
     return "\n".join(q)[:8000] if q else ""
+
+
+def duplex_peek(ckey: str) -> bool:
+    """3.58：只看该会话有没有插话，不消费（段内 barge-in 检查用）。"""
+    if not ckey:
+        return False
+    with _DUPLEX_INBOX_LOCK:
+        q = _DUPLEX_INBOX.get(str(ckey))
+    return bool(q)
 
 
 def routing_hide_thinking(upstream_url: str | None = None) -> bool:
@@ -5868,6 +5880,7 @@ class Handler(BaseHTTPRequestHandler):
             headers["Authorization"] = f"Bearer {key}"
         chunk_tokens = int(dcfg.get("chunk_tokens") or 80)
         max_chunks = int(dcfg.get("max_chunks") or 40)
+        barge_in = dcfg.get("barge_in", True) is not False
         cancel = infl["cancel"] if infl else None
         base_msgs = list(data.get("messages") or [])
         all_text = ""
@@ -5929,6 +5942,7 @@ class Handler(BaseHTTPRequestHandler):
                 finish = None
                 got_done = False
                 hit_chunk = False
+                hit_barge = False
                 try:
                     while True:
                         if cancel is not None and cancel.is_set():
@@ -5982,6 +5996,11 @@ class Handler(BaseHTTPRequestHandler):
                             if it_text and count_tokens(it_text) >= chunk_tokens:
                                 hit_chunk = True
                                 break
+                            # 3.58 barge-in：段内每行查一次插话队列，有插话立刻关上游连接切段
+                            if barge_in and ckey and duplex_peek(ckey):
+                                hit_chunk = True
+                                hit_barge = True
+                                break
                         if hit_chunk:
                             break
                 finally:
@@ -6018,7 +6037,8 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"  [{tag}] duplex 段{part_i} 完（"
                     f"{'切段' if hit_chunk else 'finish=' + str(finish)}），"
                     f"已说 {len(all_text)} 字"
-                    + (f"，插话 {len(inter)} 字" if inter else ""))
+                    + (f"，插话 {len(inter)} 字" if inter else "")
+                    + ("，插话切断" if hit_barge else ""))
             if not (cancel is not None and cancel.is_set()):
                 final_obj = {"id": last_id or "chatcmpl-duplex",
                              "object": "chat.completion.chunk",

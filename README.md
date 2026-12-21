@@ -8,7 +8,7 @@
 
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
-GUI 5.2.1 · proxy 3.57 · Python 3.10+ · Windows-first · Apache-2.0
+GUI 5.2.1 · proxy 3.58-dev · Python 3.10+ · Windows-first · Apache-2.0
 
 ---
 
@@ -118,7 +118,7 @@ No such line on traffic you know loops? Either the guard is off, or the repetiti
 - i18n: Chinese / English UI.
 
 **Engineering**
-- 1083 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
+- 1095 offline, deterministic unit tests (`test_v2_units.py`); build gate refuses to package on red.
 - Stress-tested at 320k / 600k token windows.
 - Backoff & throttle handling for 429/5xx; per-request dump pairs for auditing.
 
@@ -130,8 +130,9 @@ A normal streaming request is one long answer you can only interrupt by cancelli
 - **Injected messages between segments.** Each follow-up segment is sent as `base messages + assistant(all text so far) + user(note)`. If the queue holds a message, the note is `[longctx:duplex] 用户在你说话时插话：...`; otherwise it asks the model to continue and stop naturally once the original request is answered.
 - **Interrupt with partial context (3.53).** When `send_policy=interrupt`, a new message cancels the in-flight stream and the new request carries the old question plus the part of the answer already shown to the user (up to 4000 chars, `PROXY_INTERRUPT_PARTIAL_CHARS`), so the model continues instead of starting over. `PROXY_INTERRUPT_PARTIAL=0` reverts to old-question-only.
 - **Inject endpoint.** `POST /proxy/duplex/inject` with `{"key":"<conv key>"}` or `{"conv":[first two messages]}` plus `"text"` -> `{"ok":..., "queued": n}`; the text is picked up at the next segment boundary.
+- **Barge-in (3.58).** With `duplex.barge_in` (default true) the proxy checks the inject queue on every SSE line and closes the upstream connection the moment a message arrives instead of waiting for the segment boundary; in the mock E2E the next segment starts 0.03 s after inject (0.20 s with `barge_in` off). `duplex.barge_in=false` reverts to boundary-only pickup.
 - **Configuration** (`routing.json`, re-read per request; GUI: send policy -> Duplex slice):
-  `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40}}` - `chunk_tokens` 8..2000 (default 80), `max_chunks` 1..500 (default 40), invalid values fall back to defaults. GUI 5.2.1's "Duplex slice" send policy = duplex on + `send_policy=interrupt`.
+  `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true}}` - `chunk_tokens` 8..2000 (default 80), `max_chunks` 1..500 (default 40), invalid values fall back to defaults. GUI 5.2.1's "Duplex slice" send policy = duplex on + `send_policy=interrupt`.
 
 Measured with qwen3.8-flash (thinking level=high, cap 40 segments): before the "stop when done" wording, chunk 80 grew to 3136 chars / 40 segments / 598 s; after: chunk 80 -> 851 chars / 10 segments / 149 s, chunk 160 -> 608 chars / 3 segments / 48 s, chunk 320 -> 553 chars / 1 segment / 22 s.
 
@@ -283,7 +284,7 @@ The proxy imports the same package for its digest pipeline — keep `engine/src`
 python test_v2_units.py
 ```
 
-1083 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
+1095 offline tests, no model calls, deterministic. The build gate (`build.py`) requires all green.
 
 Fidelity harness (optional, needs an API endpoint and key): `python bench/fidelity_bench.py --corpus <dir>` — see [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity) for corpus format and thresholds.
 
