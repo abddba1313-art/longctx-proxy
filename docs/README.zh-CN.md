@@ -8,7 +8,7 @@
 
 它放在你的聊天客户端（Cherry Studio，或任何 OpenAI 兼容应用）和任意 LLM API 之间，**持续监测长对话里模型还记得多少**（echo/probe 召回监测、基线曲线、快照回滚、召回审计）；需要时再把长对话压缩到窗口装得下的长度，**不打碎前缀 / KV 缓存**。
 
-GUI 5.2.1 · 代理 3.58-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
+GUI 5.2.1 · 代理 3.59-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
 
 ---
 
@@ -118,7 +118,7 @@ longctx-proxy 就是围绕这两点造的：
 - 国际化：中 / 英界面。
 
 **工程**
-- 1095 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
+- 1109 个离线确定性单元测试（`test_v2_units.py`）；构建闸门红灯拒绝出包。
 - 320k / 600k token 窗口压测。
 - 429/5xx 退避与节流处理；逐请求 dump 对供审计。
 
@@ -131,8 +131,9 @@ longctx-proxy 就是围绕这两点造的：
 - **带已说片段的打断（3.53）。** `send_policy=interrupt` 时新消息立刻掐断在途流，新请求带上旧问 + 用户已经看到的已说片段（默认最多 4000 字，`PROXY_INTERRUPT_PARTIAL_CHARS`），模型接着往下讲而不是从头重说；`PROXY_INTERRUPT_PARTIAL=0` 回到只带旧问。
 - **插话端点。** `POST /proxy/duplex/inject`，body 为 `{"key":"<会话键>"}` 或 `{"conv":[前两条消息]}` 再加 `"text"`，返回 `{"ok":..., "queued": n}`；文本在下一个段边界被取走。
 - **插话即时切断（3.58）。** `duplex.barge_in`（默认 true）开启时，代理每解析一行 SSE 就查插话队列，有插话立刻关上游连接切段，不等段边界——模拟上游端到端（E2E）里 inject 后 0.03 秒进入下一段（关掉时 0.20 秒）。`duplex.barge_in=false` 回到只在段边界取插话。
+- **句边界切段（3.59）。** 正文 token 到 `chunk_tokens` 后等句末标点/换行再切，最多多等 `chunk_slack`（默认 24）；`sentence_boundary=false` 回到阈值即切。
 - **配置**（`routing.json`，每次请求热读；GUI：发送策略 → 双工切片）：
-  `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true}}`——`chunk_tokens` 8..2000（默认 80）、`max_chunks` 1..500（默认 40），坏值回落默认。GUI 5.2.1 的「双工切片」档 = duplex 开 + `send_policy=interrupt`。
+  `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true, "sentence_boundary": true, "chunk_slack": 24}}`——`chunk_tokens` 8..2000（默认 80）、`max_chunks` 1..500（默认 40），坏值回落默认。GUI 5.2.1 的「双工切片」档 = duplex 开 + `send_policy=interrupt`。
 
 实测（qwen3.8-flash，思考档 high，上限 40 段）：加「答完就收尾」提示语前 chunk 80 跑成 3136 字 / 40 段 / 598 秒；加后 chunk 80 → 851 字 / 10 段 / 149 秒，chunk 160 → 608 字 / 3 段 / 48 秒，chunk 320 → 553 字 / 1 段 / 22 秒。
 
@@ -284,7 +285,7 @@ python -m longctx_mcp.server
 python test_v2_units.py
 ```
 
-1095 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
+1109 个离线测试，不调模型，确定性。构建闸门（`build.py`）要求全绿。
 
 保真度 harness（可选，需 API 端点 + Key）：`python bench/fidelity_bench.py --corpus <dir>` —— 语料格式与阈值见 [llm-digest-fidelity](https://github.com/abddba1313-art/llm-digest-fidelity)。
 

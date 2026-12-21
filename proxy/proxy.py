@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.58-dev"
+PROXY_VERSION = "3.59-dev"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -5412,7 +5412,8 @@ def routing_send_policy(body: dict) -> str | None:
 # 打开后，stream 聊天请求在代理内循环多段上游：每段 max_tokens=chunk_tokens，
 # 段间查插话队列（POST /proxy/duplex/inject）；有插话→拼到尾部续写。
 _DUPLEX_DEFAULTS = {"enabled": False, "chunk_tokens": 80, "max_chunks": 40,
-                    "barge_in": True}
+                    "barge_in": True, "sentence_boundary": True,
+                    "chunk_slack": 24}
 
 
 def duplex_cfg() -> dict:
@@ -5430,6 +5431,11 @@ def duplex_cfg() -> dict:
             cfg["max_chunks"] = mc
         if isinstance(d.get("barge_in"), bool):
             cfg["barge_in"] = d["barge_in"]
+        if isinstance(d.get("sentence_boundary"), bool):
+            cfg["sentence_boundary"] = d["sentence_boundary"]
+        cs = d.get("chunk_slack")
+        if isinstance(cs, int) and not isinstance(cs, bool) and 0 <= cs <= 200:
+            cfg["chunk_slack"] = cs
     return cfg
 
 
@@ -5465,6 +5471,19 @@ def duplex_peek(ckey: str) -> bool:
     with _DUPLEX_INBOX_LOCK:
         q = _DUPLEX_INBOX.get(str(ckey))
     return bool(q)
+
+
+def _duplex_sentence_end(text: str) -> bool:
+    """3.59：末尾是否句末标点/换行（句边界切段用；版本号里的 . 不算）。"""
+    t = (text or "").rstrip(" \t")
+    if not t:
+        return False
+    ch = t[-1]
+    if ch in "。！？；…!?;\n":
+        return True
+    if ch == "." and (len(t) < 2 or not t[-2].isdigit()):
+        return True
+    return False
 
 
 def routing_hide_thinking(upstream_url: str | None = None) -> bool:
@@ -5881,6 +5900,8 @@ class Handler(BaseHTTPRequestHandler):
         chunk_tokens = int(dcfg.get("chunk_tokens") or 80)
         max_chunks = int(dcfg.get("max_chunks") or 40)
         barge_in = dcfg.get("barge_in", True) is not False
+        sent_bound = dcfg.get("sentence_boundary", True) is not False
+        chunk_slack = int(dcfg.get("chunk_slack", 24) or 0)
         cancel = infl["cancel"] if infl else None
         base_msgs = list(data.get("messages") or [])
         all_text = ""
@@ -5993,9 +6014,15 @@ class Handler(BaseHTTPRequestHandler):
                             out = (b"data: " + json.dumps(obj, ensure_ascii=False)
                                    .encode("utf-8") + b"\n\n")
                             _wout(out)
-                            if it_text and count_tokens(it_text) >= chunk_tokens:
-                                hit_chunk = True
-                                break
+                            if it_text:
+                                _tok_n = count_tokens(it_text)
+                                # 3.59 句边界：到 chunk_tokens 后等句末标点/换行再切，最多多等 chunk_slack
+                                if _tok_n >= chunk_tokens and (
+                                        (not sent_bound)
+                                        or _tok_n >= chunk_tokens + chunk_slack
+                                        or _duplex_sentence_end(it_text)):
+                                    hit_chunk = True
+                                    break
                             # 3.58 barge-in：段内每行查一次插话队列，有插话立刻关上游连接切段
                             if barge_in and ckey and duplex_peek(ckey):
                                 hit_chunk = True
