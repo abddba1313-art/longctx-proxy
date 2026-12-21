@@ -2450,7 +2450,7 @@ def test_kpi_time_axis():
     check("轴带 18px（曲线区压到 hp）", "hp = h - 18" in msrc, "missing")
     check("刻度接线：_update_kpi 调用刻度函数",
           "_kpi_time_ticks(rows, w)" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
           'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
@@ -2520,7 +2520,7 @@ def test_kpi_line_styles():
           'wraplength=max(200, e.width - 6)' in msrc
           and 'self.lbl_kpi_note.bind(\n            "<Configure>"' in msrc,
           "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
           'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
@@ -2552,7 +2552,7 @@ def test_kpi_entry_layout():
           and "云端任务模型列表" not in msrc, "still old")
     check("i18n 键同步", (p.parent / "i18n.py").read_text(encoding="utf-8")
           .count("云端任务模型") == 0, "i18n 漏改")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     # 行为级：真建界面量输入框——3.17/3.17.1 在这里 mapped=0/宽 1px，必红
     if mod and hasattr(mod, "build_root"):
         try:
@@ -2596,7 +2596,7 @@ def test_kpi_scale_p95():
           "_kpi_scale([v for v in er + ma if v is not None])" in msrc
           and "(base or 0.0) * 2" in msrc, "missing")
     check("旧 max 量程已撤", "hi = max(0.25, max(er + ma))" not in msrc, "still there")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_popup_edge():
@@ -2624,7 +2624,7 @@ def test_kpi_popup_edge():
           "改小一档" in msrc and "知识库" in msrc and ".md" in msrc, "missing")
     check("弹窗标题=降档建议", 'showinfo(\n                    "降档建议"' in msrc
           or '"降档建议"' in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_export_md():
@@ -2686,7 +2686,7 @@ def test_kpi_export_md():
           '"exports"' in msrc and "已导出" in msrc, "missing")
     check("本会话=过滤优先否则最新行",
           "_current_conv_live" in msrc and "kpi_conv" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_task_mode_monitor():
@@ -2751,7 +2751,7 @@ def test_task_mode_monitor():
     check("KPI 面板接线 monitor 暂停",
           'proxy_stats().get("task_mode") == "monitor"' in msrc
           and "已暂停" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_task_mode_record():
@@ -2847,7 +2847,7 @@ def test_task_mode_record():
         msrc = p.read_text(encoding="utf-8")
     except Exception:
         pass
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def _font_of(widget):
@@ -2892,7 +2892,7 @@ def test_task_mode_text_visible():
           "self.lbl_task_hint.grid(row=r, column=0, columnspan=2" in msrc, "missing")
     check("说明折行宽度跟真实宽走",
           "wraplength=max(160, e.width - 4)" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     if mod and hasattr(mod, "build_root"):
         try:
             root = mod.build_root()
@@ -3038,7 +3038,7 @@ def test_kpi_model_baseline():
               '"model": str(data.get("model") or "")' in psrc, "missing")
         check("PROXY_VERSION=3.34（代理动了 kpi 字段）",
               'PROXY_VERSION = "3.63-dev"' in psrc, "missing")
-        check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+        check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     finally:
         mod.proxy_dir = old_pd
 
@@ -3082,7 +3082,7 @@ def test_kpi_green_selfview():
     check("旧 gname 硬编码已删（口径名由 kpi_green_series 给出）",
           'gname = "探针存活重心" if metric == "probe"' not in msrc, "还在")
     check("图例已写明自显语义", "没有基线时绿线照常画" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_baseline_pick_on_switch():
@@ -3132,7 +3132,7 @@ def test_baseline_pick_on_switch():
     check("候选只挑有 base 的台账行",
           'isinstance(e, dict) and e.get("base") is not None' in msrc, "missing")
     check("图例写明换模型可挑线", "选某个组＝共用那组的基线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_axis_cleanup():
@@ -3172,7 +3172,7 @@ def test_kpi_axis_cleanup():
     check("灰线右端标数值（3.24 抽成 _kpi_draw_base_label）",
           "_kpi_draw_base_label(cv, w, yb, base)" in msrc, "missing")
     check("图例改为纵轴语义", "共用一个百分比刻度" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_clear_and_gate():
@@ -3208,7 +3208,7 @@ def test_kpi_clear_and_gate():
     check("图例写明绿线永久回声口径",
           "绿线＝回声重心" in msrc, "missing")
     check("图例写明基线下拉可反悔", "「基线」下拉＝只决定灰线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_axis_draw_324():
@@ -3278,7 +3278,7 @@ def test_kpi_axis_draw_324():
         root.destroy()
     except Exception as exc:
         check("ScrollColumn 行为可用", False, f"{type(exc).__name__}: {exc}")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_chart_snapshots_325():
@@ -3351,7 +3351,7 @@ def test_kpi_chart_snapshots_325():
     check("4.2.0 起线图/基线存档入口全部收起（无残留清洗代码）",
           '"/" if c in' not in msrc and '"·" if c in' not in msrc, "still there")
     check("图例写明每模型一张图", "每模型一张图" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_kpi_buttons_visible_326():
@@ -3389,7 +3389,7 @@ def test_kpi_buttons_visible_326():
             check("基线下拉可见且在栏内", combo_ok, "")
         except Exception as exc:
             check("KPI 按钮可见性（Tk 构建）", False, repr(exc))
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_old_bucket_rename_327():
@@ -3405,7 +3405,7 @@ def test_old_bucket_rename_327():
         check("无 model 行归到新名",
               mod.kpi_model_of({"t": "13:00"}) == "qwen3.8 flash历史统计数据", "")
     check("文字行文案同步", "历史统计档（qwen3.8-flash 早期数据）" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_baseline_degenerate():
@@ -3457,7 +3457,7 @@ def test_baseline_degenerate():
           "g != BASELINE_SELF and baseline_entry_valid(e)" in msrc, "missing")
     check("接线：更新基线按模型选择（不再有混组平均）",
           "用哪款模型的全部有效数据生成新基线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_baseline_bg_collect():
@@ -3504,7 +3504,7 @@ def test_baseline_bg_collect():
         m3, b3, n3, note3 = mod.baseline_pick(rows10)
         check("4.0.2 n<20 不足话术不带空括号",
               m3 is None and "（）" not in note3 and "不足" in note3, str(note3))
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     check("代理已动（PROXY_VERSION 仍 3.31，版本双查）",
           'PROXY_VERSION = "3.63-dev"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
@@ -3555,7 +3555,7 @@ def test_kpi_range_and_model():
           "「线图时间范围」＝绿线看哪段时间" in msrc, "missing")
     check("文字行标出时间范围",
           "· 时间范围 {_kpi_range_label(win_sec)}" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_baseline_update_model():
@@ -3599,7 +3599,7 @@ def test_baseline_update_model():
     check("覆盖写 manual 条目并记来源模型",
           '"from_model": model' in msrc and '"src": "manual"' in msrc,
           "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_thinking_override():
@@ -4422,7 +4422,7 @@ def test_gui_cache_button_336():
           mod.rb_norm_time("abc") == "" and mod.rb_norm_time("25:00") == "")
     check("备注走 i18n", "只对下一次对话生效" in
           (p.parent / "i18n.py").read_text(encoding="utf-8"))
-    check("APP_VERSION=5.0.9", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.9", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_dump_hook_337():
@@ -4747,7 +4747,7 @@ def test_rb_fullconv_511():
     mod, p = _gui_main_mod()
     check("GUI 模块加载", mod is not None, str(p))
     msrc = p.read_text(encoding="utf-8")
-    check("APP_VERSION=5.1.1", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.1.1", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     check("截断键还原函数在", "def rb_full_conv(short: str) -> str:" in msrc)
     check("_rb_conv_now 走还原", "return rb_full_conv(self.kpi_conv)" in msrc
           and "return rb_full_conv(str(vals[0]))" in msrc)
@@ -4847,7 +4847,7 @@ def test_ratio_clamp_510():
     check("提示在塌缩时说实话", "区间塌缩为固定值" in msrc)
     check("build_env/读取/建议三处夹子都用限幅常量",
           msrc.count("max(RATIO_MIN, min(RATIO_MAX,") >= 3)
-    check("APP_VERSION=5.1.0", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.1.0", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_first_action_eval_100():
@@ -5031,7 +5031,7 @@ def test_gui_cache_columns_334():
     check("帮助文字讲清与绿线不是一回事",
           "\u547d\u4e2d tok\uff0f\u547d\u4e2d\u7387" in msrc
           and "\u4e0d\u662f\u4e00\u56de\u4e8b" in msrc)
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.2"' in msrc, "missing")
     if mod is None:
         return
     base = {"key": "abcdef1234567890", "body": 1000, "tools": 10, "total": 1010,
@@ -5397,7 +5397,7 @@ def test_penalty_gui_516():
     check("516 三个输入框标签",
           all(x in msrc for x in ('"存在惩罚"', '"频率惩罚"', '"重复惩罚"')),
           "missing")
-    check("516 APP_VERSION=5.1.6", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("516 APP_VERSION=5.1.6", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_penalty_gui_layout_516():
@@ -5527,7 +5527,7 @@ def test_loop_gui_517():
     check("517 状态行", "_refresh_loop_hint" in msrc, "missing")
     check("517 建界面不联网", "self._refresh_loop_hint()          # 只画配置" in msrc,
           "missing")
-    check("517 APP_VERSION=5.1.7", 'APP_VERSION = "5.2.1"' in msrc, "missing")
+    check("517 APP_VERSION=5.1.7", 'APP_VERSION = "5.2.2"' in msrc, "missing")
 
 
 def test_loop_gui_layout_517():

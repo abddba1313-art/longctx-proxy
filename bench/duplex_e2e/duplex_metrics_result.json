@@ -1,0 +1,35 @@
+{
+  "mock": {
+    "mode": "mock",
+    "chunk_tokens": 30,
+    "n_segments": 2,
+    "total_s": 0.479,
+    "seg_durations_s": [
+      0.178
+    ],
+    "inject_to_next_segment_s": 0.172,
+    "repeat_rate_4gram": 0.84,
+    "cache_hit_tokens": null,
+    "output_chars": 28,
+    "done": true
+  },
+  "cloud(qwen3.8-flash)": {
+    "mode": "cloud(qwen3.8-flash)",
+    "chunk_tokens": 80,
+    "n_segments": 6,
+    "total_s": 68.988,
+    "seg_durations_s": [
+      1.525,
+      9.0,
+      14.0,
+      13.0,
+      9.0,
+      13.0
+    ],
+    "inject_to_next_segment_s": 0.024,
+    "repeat_rate_4gram": 0.0447,
+    "cache_hit_tokens": null,
+    "output_chars": 562,
+    "done": true
+  }
+}

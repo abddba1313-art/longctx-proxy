@@ -8,7 +8,7 @@
 
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
-GUI 5.2.1 · proxy 3.63-dev · Python 3.10+ · Windows-first · Apache-2.0
+GUI 5.2.2 · proxy 3.63-dev · Python 3.10+ · Windows-first · Apache-2.0
 
 ---
 
@@ -140,6 +140,8 @@ A normal streaming request is one long answer you can only interrupt by cancelli
   `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true, "sentence_boundary": true, "chunk_slack": 24}}` - `chunk_tokens` 8..2000 (default 80), `max_chunks` 1..500 (default 40), invalid values fall back to defaults. GUI 5.2.1's "Duplex slice" send policy = duplex on + `send_policy=interrupt`.
 
 Measured with qwen3.8-flash (thinking level=high, cap 40 segments): before the "stop when done" wording, chunk 80 grew to 3136 chars / 40 segments / 598 s; after: chunk 80 -> 851 chars / 10 segments / 149 s, chunk 160 -> 608 chars / 3 segments / 48 s, chunk 320 -> 553 chars / 1 segment / 22 s.
+
+Live-proxy checks (2026-12-21, proxy 3.63-dev, `chunk_tokens=320`, barge-in on): `deepseek-v4.1-flash-1214` - 4 segments (segment 1 cut at 63 chars right after the injected message; inject to next segment 0.006 s), 956 chars in 24.7 s, 4-gram repeat 0.021. `qwen3.8-flash` (thinking) - 5 segments (segment 1 cut at 81 chars; inject to next segment 0.0 s), 1099 chars in 185.8 s, repeat 0.01. Recovery A/B (interrupt merge, cloud `qwen3.8-flash`, 2 prompts): continue with the shown partial vs restart old-question-only - keyword hit 2/2 both; 4-gram repeat 0.000 vs 0.056; new answer 92 vs 166 chars; 1.6 vs 2.1 s -> keep continue.
 
 Boundaries: streaming only; each segment's prompt grows with the text already said; the inject endpoint is the only way to interject mid-answer; duplex is off by default. Since 3.56 thinking-level and sampling takeover also apply to cloud routes (top-level `enable_thinking` + `reasoning_effort`, not `chat_template_kwargs`).
 

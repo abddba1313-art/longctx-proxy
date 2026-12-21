@@ -8,7 +8,7 @@
 
 它放在你的聊天客户端（Cherry Studio，或任何 OpenAI 兼容应用）和任意 LLM API 之间，**持续监测长对话里模型还记得多少**（echo/probe 召回监测、基线曲线、快照回滚、召回审计）；需要时再把长对话压缩到窗口装得下的长度，**不打碎前缀 / KV 缓存**。
 
-GUI 5.2.1 · 代理 3.63-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
+GUI 5.2.2 · 代理 3.63-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
 
 ---
 
@@ -140,6 +140,8 @@ longctx-proxy 就是围绕这两点造的：
   `{"duplex": {"enabled": true, "chunk_tokens": 320, "max_chunks": 40, "barge_in": true, "sentence_boundary": true, "chunk_slack": 24}}`——`chunk_tokens` 8..2000（默认 80）、`max_chunks` 1..500（默认 40），坏值回落默认。GUI 5.2.1 的「双工切片」档 = duplex 开 + `send_policy=interrupt`。
 
 实测（qwen3.8-flash，思考档 high，上限 40 段）：加「答完就收尾」提示语前 chunk 80 跑成 3136 字 / 40 段 / 598 秒；加后 chunk 80 → 851 字 / 10 段 / 149 秒，chunk 160 → 608 字 / 3 段 / 48 秒，chunk 320 → 553 字 / 1 段 / 22 秒。
+
+实机实测（2026-12-21，proxy 3.63-dev，`chunk_tokens=320`，barge-in 开）：`deepseek-v4.1-flash-1214`——4 段（段1 在插话后 63 字处切断；插话到下一段 0.006 秒），956 字 / 24.7 秒，四字串重复率 0.021；`qwen3.8-flash`（开思考）——5 段（段1 在 81 字处切断；插话到下一段 0.0 秒），1099 字 / 185.8 秒，重复率 0.01。恢复策略 A/B（打断合并，云端 `qwen3.8-flash`，2 题）：continue（带已说片段）vs restart（只带旧问）——关键词命中均 2/2；四字串重复率 0.000 vs 0.056；新回答 92 vs 166 字；1.6 vs 2.1 秒 → 维持 continue。
 
 边界：仅 stream=true；每段 prompt 随已说文本增长；插话只能走 inject 端点；duplex 默认关。3.56 起思考档/采样接管对云端路由同样生效（云端写顶层 `enable_thinking` + `reasoning_effort`，不塞 `chat_template_kwargs`）。
 
