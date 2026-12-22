@@ -1783,6 +1783,8 @@ def update(state: dict, messages: list[dict], counter, fact_extractor=None,
                 f = _tidy_ref(f)          # 尾巴上的字面 \r\n、反引号、逗号
             if not _fact_ok(f):
                 continue
+            if re.match(r"^CAN-\d+$", str(f).strip()):
+                continue          # 3.66：金丝雀探针编号是测量件，不是事实（防回灌泄漏）
             old = next((x for x in state["facts"] if _fact_key(x.get("t")) == _fact_key(f)), None)
             if old is not None:
                 if src == "user":

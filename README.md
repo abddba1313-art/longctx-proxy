@@ -346,3 +346,16 @@ Apache-2.0. See [LICENSE](LICENSE).
 - **[longctx-proxy](https://github.com/abddba1313-art/longctx-proxy)** — Long-context task monitoring: measure what the model actually remembers before compressing anything
 - **[ImeBridge](https://github.com/abddba1313-art/ImeBridge)** — Offline type-to-translate bridge for Windows: single exe + GGUF, no Ollama
 - **[Strata-1](https://github.com/abddba1313-art/Strata-1)** — Qwen3.8-Flash-Next on consumer hardware: one-click Windows / Linux install, local endpoints
+
+
+---
+
+## License & attribution (2026-12-22)
+
+- License: **MIT-NC** (MIT text + non-commercial restriction). See `LICENSE`.
+- The 5.2.3-5.2.7z9 changes and their end-to-end tests were developed with
+  **DeepSeek V4.1 Flash (1214)** and **Qwen4 Max**; local-model control experiments used
+  qwen4-35b-a3b-gsq-iq3s-uncensored-nocvec as the model under test.
+- Desktop-control companion patches for Open Skydive 0.6.3 (UIA cards, read-back verification,
+  risk guardrail, operating discipline, quota backoff, tool-retry) are shared separately;
+  see `docs/CHANGELOG-5.2.7.md`.

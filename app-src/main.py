@@ -58,7 +58,7 @@ messagebox = _TranslatingBox()
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8082
 DEFAULT_LISTEN = f"{LISTEN_HOST}:{LISTEN_PORT}"
-APP_VERSION = "5.2.2"
+APP_VERSION = "5.2.6"
 DEFAULT_THRESHOLD = 14000
 DEFAULT_RATIO = 0.50  # v2.0 实测最佳中心值；自适应区间为 ±0.10
 # 格子限幅 0.50~0.75：超过 0.75 时 proxy.py 的 DENSITY_MIN 会大于 DENSITY_MAX，
@@ -85,6 +85,9 @@ TASK_MODES = {
     "off":   ("关闭", "短对话 / 纯聊天：不做结构直通，全部按普通文本压缩"),
     "monitor": ("路由监控", "只想观测不想动内容：请求逐字节原样转发，"
                 "不压缩、不截断、不注入；实况与超阈计数照常"),
+    "skydive": ("流式 Open Skydive",
+                "Open Skydive 专用：逐字节直通、不压缩、循环护栏不扣流；"
+                "自动开界面卡片+任务账本，不用再勾选其他项"),
     "record": ("上下文调制监测", "调制等于生成式改写，本档不改写：原文逐字直通不压缩；"
                 "台账/探针/提醒/回声率全速运行——想对照「压缩在不在场」的差别用这档"),
 }
@@ -425,6 +428,8 @@ def ctx_live_text(stats: dict) -> str:
     if not isinstance(act, dict) or not act.get("total"):
         if stats.get("task_mode") == "monitor":
             return i18n.t("路由监控直通：等待请求（内容逐字节原样转发）")
+        if stats.get("task_mode") == "skydive":
+            return i18n.t("流式 Open Skydive 直通：等待请求（逐字节原样转发，不扣流）")
         if stats.get("task_mode") == "record":
             return i18n.t("上下文调制监测：等待请求（原文直通，台账全速）")
         return i18n.t("尚未观测到请求")
@@ -453,6 +458,11 @@ def ctx_live_text(stats: dict) -> str:
     if stats.get("task_mode") == "monitor":
         mon = stats.get("monitor") or {}
         text += i18n.tf(" · 路由监控直通 {n} 次", n=int(mon.get('reqs') or 0))
+        if int(mon.get("over") or 0):
+            text += i18n.tf("（超阈 {n} 次，未拦截）", n=int(mon["over"]))
+    elif stats.get("task_mode") == "skydive":
+        mon = stats.get("monitor") or {}
+        text += i18n.tf(" · 流式直通 {n} 次", n=int(mon.get('reqs') or 0))
         if int(mon.get("over") or 0):
             text += i18n.tf("（超阈 {n} 次，未拦截）", n=int(mon["over"]))
     elif stats.get("task_mode") == "record":
@@ -1444,7 +1454,7 @@ class App:
     def _routing_save(self) -> None:
         """3.33 路由接管：点保存写 routing.json，代理逐请求读 mtime——
         采样参数/发送策略即时生效，8080 与 8082 都不用重启。"""
-        # 5.2.1：「双工切片」档 = duplex 开 + send_policy interrupt——用户发新消息就立刻
+        # 5.2.1：双工档 = duplex 开 + send_policy interrupt——用户发新消息就立刻
         # 扳断在途 duplex 流（旧问 + 已说片段并入新消息），不用等当前段跑完。
         conf = {"takeover": bool(self.v_rt_take.get()),
                 "send_policy": {"pass": "interrupt", "wait": "wait",
@@ -1464,6 +1474,9 @@ class App:
                 continue
             lg[key] = f if key == "warmup_s" else int(f)
         conf["loop_guard"] = lg
+        # 5.2.5：Open Skydive 增强（界面卡片 UIA / 任务账本）——代理逐请求热读。
+        conf["desk_enhance"] = {"ui_card": bool(self.v_desk_card.get()),
+                                 "task_ledger": bool(self.v_desk_ledger.get())}
         for key in ("temperature", "top_p", "top_k", "seed", "max_tokens",
                     "presence_penalty", "frequency_penalty", "repeat_penalty"):
             s = self.rt_entries[key].get().strip()
@@ -1476,17 +1489,8 @@ class App:
                 except ValueError:
                     v = None
             conf[key] = v
-        # 5.2.0：发送策略「跟随」与「双工切片」统一——选跟随 = 双工开（duplex.enabled），
-        # 选等待/打断 = 双工关；不再有单独的勾选框。
+        # 5.2.4：双工只留开关，句闸/最多重开用代理默认 160/12。
         dx = {"enabled": self.v_rt_policy.get() == "pass"}
-        for key, ent, lo, hi in (("chunk_tokens", self.dx_chunk, 8, 2000),
-                                 ("max_chunks", self.dx_max, 1, 500)):
-            try:
-                v = int(ent.get().strip())
-            except ValueError:
-                continue
-            if lo <= v <= hi:
-                dx[key] = v
         conf["duplex"] = dx
         try:
             save_routing(conf)
@@ -1531,7 +1535,7 @@ class App:
             return
         sp = str(rc.get("send_policy") or "passthrough")
         if (rc.get("duplex") or {}).get("enabled"):
-            p = i18n.t("双工切片")
+            p = i18n.t("双工")
         else:
             p = i18n.t({"passthrough": "跟随", "wait": "等待",
                         "interrupt": "打断"}.get(sp, "跟随"))
@@ -2151,6 +2155,20 @@ class App:
         self.lbl_lg = ttk.Label(lgrow, foreground="#666")
         self.lbl_lg._i18n_skip = True   # 动态文本，_refresh_loop_hint 重画
         self.lbl_lg.pack(side="left", padx=2)
+        # 5.2.5：Open Skydive 增强开关（桌面规划请求专用）——写 routing.json 的
+        # desk_enhance 段，代理逐请求热读（同 loop_guard 规矩）；只对带图 +
+        # currentRequest JSON 的规划请求生效，普通对话不受影响。
+        de = rc.get("desk_enhance") if isinstance(rc.get("desk_enhance"), dict) else {}
+        dxrow = ttk.Frame(rout)
+        self._desk_row = dxrow
+        dxrow.pack(side="bottom", fill="x", pady=(4, 0))
+        ttk.Label(dxrow, text="Open Skydive 增强").pack(side="left")
+        self.v_desk_card = BooleanVar(value=bool(de.get("ui_card", False)))
+        ttk.Checkbutton(dxrow, text="界面卡片（UIA）", variable=self.v_desk_card).pack(
+            side="left", padx=(4, 0))
+        self.v_desk_ledger = BooleanVar(value=bool(de.get("task_ledger", False)))
+        ttk.Checkbutton(dxrow, text="任务账本", variable=self.v_desk_ledger).pack(
+            side="left", padx=(4, 0))
         # 5.1.6：弱模型防重复三参数放第二行——主行已经排满，再往右挤会裁掉保存/状态。
         pen = ttk.Frame(rout)
         pen.pack(side="bottom", fill="x", pady=(4, 0))
@@ -2164,23 +2182,6 @@ class App:
             e.insert(0, "" if v is None else str(v))
             e.pack(side="left")
             self.rt_entries[key] = e
-        # 5.2.0：发送策略「跟随」= 双工切片（5.1.9 的单独勾选框并进发送策略，不再有 v_dx_on）。
-        # 选跟随 = duplex.enabled 开；选等待/打断 = 关。段token/最多段照旧写 duplex 段。
-        dx = rc.get("duplex") if isinstance(rc.get("duplex"), dict) else {}
-        dxrow = ttk.Frame(rout)
-        dxrow.pack(side="bottom", fill="x", pady=(4, 0))
-        ttk.Label(dxrow, text="双工切片参数").pack(side="left")
-        ttk.Label(dxrow, text="段token").pack(side="left", padx=(6, 1))
-        self.dx_chunk = ttk.Entry(dxrow, width=5)
-        self.dx_chunk.insert(0, str(dx.get("chunk_tokens", 80)))
-        self.dx_chunk.pack(side="left")
-        ttk.Label(dxrow, text="最多段").pack(side="left", padx=(6, 1))
-        self.dx_max = ttk.Entry(dxrow, width=4)
-        self.dx_max.insert(0, str(dx.get("max_chunks", 40)))
-        self.dx_max.pack(side="left")
-        ttk.Label(dxrow, foreground="#666",
-                  text="（流式回答按正文 token 切段续写；插话：POST /proxy/duplex/inject）"
-                  ).pack(side="left", padx=(8, 0))
         self.v_rt_take = BooleanVar(value=bool(rc.get("takeover")))
         ttk.Checkbutton(rout, text="采样接管", variable=self.v_rt_take).pack(
             side="left")
@@ -2197,7 +2198,7 @@ class App:
             e.pack(side="left")
             self.rt_entries[key] = e
         ttk.Label(rout, text="发送策略").pack(side="left", padx=(8, 2))
-        # 5.2.1：双工切片档的 send_policy 也是 interrupt，所以先看 duplex.enabled
+        # 5.2.1：双工档的 send_policy 也是 interrupt，所以先看 duplex.enabled
         if (rc.get("duplex") or {}).get("enabled"):
             _pol0 = "pass"
         else:
@@ -2205,7 +2206,7 @@ class App:
                      "interrupt": "stop"}.get(
                          str(rc.get("send_policy") or "passthrough"), "pass")
         self.v_rt_policy = StringVar(value=_pol0)
-        for key, label in (("pass", "双工切片"), ("wait", "等待"), ("stop", "打断")):
+        for key, label in (("pass", "双工"), ("wait", "等待"), ("stop", "打断")):
             ttk.Radiobutton(rout, text=label, variable=self.v_rt_policy,
                             value=key).pack(side="left")
         self.v_rt_hide = BooleanVar(value=bool(rc.get("hide_thinking")))
@@ -4913,6 +4914,11 @@ class App:
                 self.lbl_kpi.config(text=i18n.t(
                     "路由监控模式：内容逐字节直通，无检查点台账——"
                     "回声率/探针/降档建议已暂停；token 实况见下方实况表"))
+                return
+            if proxy_stats().get("task_mode") == "skydive":
+                self.lbl_kpi.config(text=i18n.t(
+                    "流式 Open Skydive 模式：逐字节直通，无检查点台账——"
+                    "回声率/探针/建议已暂停；自动开界面卡片+任务账本"))
                 return
             p = proxy_dir() / "kpi.jsonl"
             if not p.exists() or not hasattr(self, "kpi_canvas"):
