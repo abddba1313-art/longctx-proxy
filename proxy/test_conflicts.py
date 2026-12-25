@@ -99,7 +99,7 @@ def test_key_blacklist():
         assert len(rows) == 2, rows
         # 3.42.1 补：盘符路径——"D:\llama-…" 被拆成 键"D"值"\llama-…"，单字符键全跳
         m3 = msgs(("user", r"改动前先 Read D:\llama-b11541-bin-win-cpu-x64\输入翻译桥12.0.txt"),
-                  ("user", r"产物在 D:\work\longctx-proxy-2.9\app"))
+                  ("user", r"产物在 D:\Strata\longctx-proxy-2.9\app"))
         assert conflicts.scan_round("c11", m3) == []
     print("PASS key blacklist")
 

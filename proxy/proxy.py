@@ -80,7 +80,7 @@ def _env(name: str, default: str) -> str:
 
 
 HERE = Path(__file__).resolve().parent
-PROXY_VERSION = "3.66-dev"
+PROXY_VERSION = "3.72"
 
 # 引擎响应里的实测输入 token（usage.prompt_tokens）；字节级旁观解析用
 _USAGE_RE = re.compile(rb'"prompt_tokens"\s*:\s*(\d+)')
@@ -1438,7 +1438,7 @@ def _parse_catalog(raw: str) -> dict:
             if mid and url:
                 # 3.43.1：同名模型取首行——GUI 读入时把启用行提至列表首位，
                 # 旧 last-wins 会让后出现的同名行（如额度用尽的百炼 key）
-                # 覆盖启用行（花蕾），逐请求路由拿错 Key 全轮 429。
+                # 覆盖启用行（百炼），逐请求路由拿错 Key 全轮 429。
                 out.setdefault(mid, e)
     except Exception:
         pass
@@ -1450,6 +1450,33 @@ CATALOG = _parse_catalog(_env("PROXY_MODEL_CATALOG", ""))
 
 def route_for(model: str):
     return CATALOG.get((model or "").strip()) if CATALOG else None
+
+
+def decisions_text_image(payload_input):
+    """5.2.8 decision-model: Open Skydive /v1/decisions 的 input → (text, image_or_None)。"""
+    text = ""
+    image = None
+    if isinstance(payload_input, str):
+        text = payload_input
+    elif isinstance(payload_input, list):
+        for turn in payload_input:
+            if not isinstance(turn, dict):
+                continue
+            content = turn.get("content")
+            if isinstance(content, str):
+                text += content
+                continue
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "input_text" and part.get("text"):
+                    text += str(part["text"])
+                elif part.get("type") == "input_image" and part.get("image_url") and image is None:
+                    iu = part["image_url"]
+                    image = iu if isinstance(iu, str) else iu.get("url")
+    return text, image
 
 
 def _local_upstream(url: str) -> bool:
@@ -2214,6 +2241,10 @@ def _llm_settings() -> tuple[str, str, str]:
         key = ""      # 同 UP_API_KEY：非 ASCII 会让请求头编码崩溃
     if base and key and model:
         return base.rstrip("/"), key, model
+    # 3.71-dev：直通档（monitor/skydive）逐字节转发、不压缩——压缩模型没配也能跑，
+    # 不再回落到 MCP 的 cherry-studio-mcp.json（用户 2026-12-23：压缩模型配置无用，删掉）。
+    if TASK_MODE in _PASSTHROUGH_MODES:
+        return "", "", ""
     # 回落到 MCP 自己在 Cherry Studio 里用的那份配置（路径用环境变量指定，
     # 默认相对用户主目录，避免把开发机的绝对路径写死在发布代码里）。
     cfg = Path(_env("LONGCTX_MCP_JSON",
@@ -2880,7 +2911,7 @@ TASK_MODE_HINTS = {
     "legal": "合同、条款、合规、制度文件：条款行整块原样保留，不改写措辞",
     "off":   "短对话或纯聊天：关闭结构直通，全部交给摘要",
     "monitor": "只想观测不想动内容：逐字节原样转发，不压缩、不截断、不注入",
-    "skydive": "流式 Open Skydive：逐字节直通不扣流，自动开界面卡片+任务账本（无需其他勾选）",
+    "skydive": "流式 Open Skydive：逐字节直通不扣流；只提供 /desk/card 与 /desk/draw 接口，不注入卡片/账本/提示词",
     "record": "上下文调制监测：原文逐字直通不压缩；台账/探针/提醒/回声率全速运行",
 }
 
@@ -3900,12 +3931,12 @@ def _pin_indices(messages: list[dict], hot: set[int], tools_tokens: int) -> set[
     return out
 
 
-def transform(body: dict, tag: str) -> tuple[int, int]:
+def transform(body: dict, tag: str, desk: bool = False) -> tuple[int, int]:
     """最外层：可选把「原始请求 / 实际转发」成对落盘，供 audit_recall.py 审计。"""
     # 3.18 路由监控：逐字节直通——不压缩、不截工具、不注入检查点、不夹
     # max_tokens。实况照常落盘（do_POST 的 record_turn/record_sent 不经这里），
     # 超阈值只计数只提示不拦截：监控的本分是如实，不是保护。
-    if TASK_MODE in _PASSTHROUGH_MODES:
+    if TASK_MODE in _PASSTHROUGH_MODES or desk:
         total = request_tokens(body)[2]
         over = total > THRESHOLD
         with _DELTA_LOCK:
@@ -5177,6 +5208,28 @@ def _apply_max_think(body: dict, tag: str, t: int, conv: str | None = None,
     clamp_max_tokens(body, request_tokens(body)[2], tag, k=k)
 
 
+def _apply_max_think_cloud(body: dict, tag: str, t: int, raise_max: bool = True) -> None:
+    """3.70-dev：云端路由的「思考上限」（路由行 max_think / 全局 PROXY_MAX_THINK）。
+    用户自己填的数；0=不改。思考 token 记在 max_tokens 里，所以把输出上限抬到
+    T + max(512, ceil(T/3))（思考 T、正文留 T/3），并把 reasoning_budget_tokens=T
+    一并写上（百炼 deepseek-v4.1-flash-1214 实测接受该字段，2026-12-23）。
+    不预设档位：没填就什么都不动。"""
+    if t <= 0:
+        return
+    t = int(t)
+    need = t + max(512, -(-t // 3))
+    key = next((k for k in ("max_tokens", "max_completion_tokens")
+                if isinstance(body.get(k), int) and not isinstance(body.get(k), bool)), None)
+    if not key:
+        return
+    cur = body[key]
+    body["reasoning_budget_tokens"] = t
+    if raise_max and (not isinstance(cur, int) or cur <= 0 or cur < need):
+        body[key] = need
+        log(f"  [{tag}] max think {t}: {key} {cur} -> {need}"
+            f" (云端，思考上限 {t})")
+
+
 # ---------------------------------------------------- 5.0.5 思考级别统一闸
 # 客户端各发各的思考档位（Qoder 不发、Cherry 发 medium、Claude Code 发 budget），
 # 换客户端思考强度就变。GUI 选一档写进 THINKING_FILE，代理在转发前把客户端的
@@ -5212,9 +5265,10 @@ def thinking_level() -> str | None:
 def thinking_override_for(body: dict, upstream_url: str) -> str | None:
     """这条请求该不该统一思考档位（3.56）：凡经代理的任务请求都管——本地引擎与
     云端路由一样（用户 2026-12-21 定：只要通过 longctx 路由就该 longctx 负责管理）。
-    只排除压缩请求（自己关思考）与 monitor 直通。"""
+    只排除压缩请求（自己关思考）与 monitor 直通（3.68：skydive 直通也受统一档位
+    管辖——用户 2026-12-23 定，任务模型的思考等级由 longctx 统一控制）。"""
     level = thinking_level()
-    if not level or TASK_MODE in _PASSTHROUGH_MODES or _is_summarization(body):
+    if not level or TASK_MODE == "monitor" or _is_summarization(body):
         return None
     return level
 
@@ -5798,11 +5852,12 @@ _DESK_DEFAULTS = {"ui_card": _env("PROXY_UI_CARD", "0") == "1",
 
 
 def desk_cfg() -> dict:
-    """Open Skydive 增强开关：skydive 档全自动（界面卡片+任务账本，不看 env 与 routing.json）；
-    其余档走 routing.json 的 desk_enhance 段覆盖环境变量默认值（5.2.5）。
+    """Open Skydive 增强开关：skydive 档全关（不注入界面卡片/任务账本/提示词；Open Skydive
+    补丁自己带 uiControls/DESK_CARD_SYS/核对路/定位/七条纪律；longctx 只保留 /desk/card、
+    /desk/draw 接口与转发）；其余档走 routing.json 的 desk_enhance 段覆盖环境变量默认值（5.2.5）。
     5.2.7b：开几路（核对路）由 Open Skydive 自己定，longctx 不再判复杂度、只按请求转发。"""
     if TASK_MODE == "skydive":
-        return {"ui_card": True, "task_ledger": True, "action_norm": False}
+        return {"ui_card": False, "task_ledger": False, "action_norm": False}
     cfg = dict(_DESK_DEFAULTS)
     de = routing_conf().get("desk_enhance")
     if isinstance(de, dict):
@@ -5990,27 +6045,26 @@ def _desk_uia_card(max_nodes=320):
                     hwnd = 0
                 key = (hwnd, wn, r.left, r.top, r.right, r.bottom)
                 use_cache = bool(hwnd) and fg != 0 and hwnd != fg and wn != "任务栏"
-                if use_cache:
-                    ent = _UIA_WIN_CACHE.get(key)
-                    if ent and now - ent[0] < _UIA_WIN_TTL:
-                        for item in ent[1]:
-                            if n[0] >= max_nodes:
-                                break
-                            card.append(item)
-                            n[0] += 1
-                        continue
                 out, counter = [], [0]
                 item = fmt(wn, w.ControlTypeName, r)
                 if item is not None:
                     counter[0] = 1
                     out.append(item)
-                _depth = 7 if wn == "任务栏" else (9 if str(getattr(w, "ClassName", "")) == "MSPaintApp" else 5)
-                walk(w, _depth, out, counter)
-                if use_cache:
-                    if len(_UIA_WIN_CACHE) > 64:
-                        oldest = min(_UIA_WIN_CACHE, key=lambda k: _UIA_WIN_CACHE[k][0])
-                        _UIA_WIN_CACHE.pop(oldest, None)
-                    _UIA_WIN_CACHE[key] = (now, out)
+                # patched (5.2.7z71 foreground-only card): background windows expose only the title bar,
+                # never their content — the agent clicks the title bar to focus, and the next card then
+                # shows the now-foreground window. Fixes background controls (paint sitting behind the
+                # calculator) being seen, clicked, and stealing foreground; also trims the card from ~200
+                # to ~50 controls (faster prefill, less model confusion). use_cache == "background window".
+                if not use_cache:
+                    # patched (5.2.7z71b deep chromium walk): Edge/Chrome/Electron share class
+                    # Chrome_WidgetWin_1 and their UIA trees nest 8-12 levels — depth 5 yielded only the
+                    # 6 title-bar buttons (2026-12-26 实测), so browser tasks flew blind and died on
+                    # "未能确认目标变化". Chromium windows now walk to depth 10.
+                    _cls = str(getattr(w, "ClassName", ""))
+                    _depth = (7 if wn == "任务栏" else
+                              9 if _cls == "MSPaintApp" else
+                              10 if _cls == "Chrome_WidgetWin_1" else 5)
+                    walk(w, _depth, out, counter)
                 for it in out:
                     if n[0] >= max_nodes:
                         break
@@ -6909,6 +6963,81 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": str(exc)},
                                            ensure_ascii=False).encode("utf-8"))
             return
+        if _dpth in ("/v1/decisions", "/decisions"):
+            # 5.2.8 decision-model：Open Skydive 的 /v1/decisions（Valen decisions 协议：choice + probabilities 列表）
+            # → 目录里 decision-model 行的百炼 SystemOne 接口 <base_url>/systemone（state + questions{id:{criteria}}）。
+            import urllib.request as _ur
+            _t0 = time.time()
+            try:
+                req = json.loads(body.decode("utf-8"))
+                model = str(req.get("model") or "").strip() or "decision-model"
+                route = route_for(model) or route_for("decision-model")
+                if not route:
+                    raise ValueError("model not in catalog: " + model)
+                surl = str(route.get("base_url") or "").rstrip("/") + "/systemone"
+                text, image = decisions_text_image(req.get("input"))
+                questions = req.get("questions") or []
+                sq = {}
+                for q in questions:
+                    if not isinstance(q, dict) or q.get("type") != "choice" or not isinstance(q.get("name"), str):
+                        continue
+                    crit = {}
+                    for c in (q.get("choices") or []):
+                        if isinstance(c, dict) and isinstance(c.get("value"), str) and c["value"]:
+                            crit[c["value"]] = str(c.get("description") or "")
+                    if len(crit) >= 2:
+                        sq[q["name"]] = {"type": "choice", "instructions": str(q.get("instructions") or ""),
+                                         "criteria": crit}
+                if not sq:
+                    raise ValueError("no choice questions")
+                sb = {"model": str(route.get("model") or model), "state": text, "questions": sq}
+                if image:
+                    sb["image"] = {"url": image}
+                rq = _ur.Request(surl, data=json.dumps(sb, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + str(route.get("api_key") or "")})
+                with _ur.urlopen(rq, timeout=120) as rr:
+                    out = json.loads(rr.read().decode("utf-8"))
+                raw = out.get("answers") if isinstance(out, dict) else None
+                raw = raw if isinstance(raw, dict) else {}
+                ans = []
+                for q in questions:
+                    if not isinstance(q, dict) or q.get("type") != "choice":
+                        continue
+                    name = q.get("name")
+                    a = raw.get(name)
+                    if not isinstance(a, dict):
+                        continue
+                    vals = [c.get("value") for c in (q.get("choices") or [])
+                            if isinstance(c, dict) and isinstance(c.get("value"), str) and c["value"]]
+                    probs = a.get("probabilities") if isinstance(a.get("probabilities"), dict) else {}
+                    pl = []
+                    for v in vals:
+                        try:
+                            p = float(probs.get(v, 0.0))
+                        except (TypeError, ValueError):
+                            p = 0.0
+                        pl.append({"value": v, "probability": max(0.0, min(1.0, p))})
+                    tot = sum(x["probability"] for x in pl)
+                    if tot <= 0 or not vals:
+                        continue
+                    if abs(tot - 1.0) > 0.002:
+                        pl = [{"value": x["value"], "probability": round(x["probability"] / tot, 6)} for x in pl]
+                    choice = a.get("choice")
+                    if choice not in vals:
+                        choice = max(pl, key=lambda x: x["probability"])["value"]
+                    ans.append({"name": name, "type": "choice", "choice": choice, "probabilities": pl})
+                log(f"  decision-model: q={len(sq)} -> answers={len(ans)} {int((time.time()-_t0)*1000)}ms")
+                self._send(200, json.dumps({"model": str(out.get("model") or model), "answers": ans,
+                                            "usage": out.get("usage") if isinstance(out, dict) else None},
+                                           ensure_ascii=False).encode("utf-8"))
+            except Exception as exc:
+                log(f"  decision-model failed: {type(exc).__name__}: {exc}")
+                try:
+                    self._send(502, json.dumps({"error": str(exc)[:300]}, ensure_ascii=False).encode("utf-8"))
+                except Exception:
+                    pass
+            return
         if self.path.split("?")[0] in ("/v1/chat/completions", "/chat/completions"):
             ckey = None
             route = None
@@ -6947,7 +7076,19 @@ class Handler(BaseHTTPRequestHandler):
                             # 的旧字节→旧问/已说片段根本发不出去。这里立刻重序列化。
                             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
                     snapshot = json.dumps(data, ensure_ascii=False, sort_keys=True)
-                    before, after = transform(data, tag)
+                    _desk_pt = bool(self.headers.get("X-Desk-Paths") or self.headers.get("X-Desk-Role"))
+                    if not _desk_pt:
+                        _m0 = (data.get("messages") or [{}])[0]
+                        _c0 = _m0.get("content") if isinstance(_m0, dict) else ""
+                        if isinstance(_c0, list):
+                            _c0 = " ".join(str(x.get("text", "")) for x in _c0 if isinstance(x, dict))
+                        _c0 = str(_c0 or "")
+                        _desk_pt = any(_c0.startswith(_p) for _p in (
+                            "You operate the visible screen",
+                            "Independently locate a single requested UI element",
+                            "You are an independent risk guardrail",
+                            "You are a precise object locator"))
+                    before, after = transform(data, tag, desk=_desk_pt)
                     # 实况：压缩后实际发给任务模型的正文/工具/合计（R21）
                     try:
                         mt_s, tt_s, _ = request_tokens(data)
@@ -6993,12 +7134,16 @@ class Handler(BaseHTTPRequestHandler):
                         mt = int((route or {}).get("max_think") or 0) or MAX_THINK
                     except (TypeError, ValueError):
                         mt = MAX_THINK
-                    if (mt > 0 and "reasoning_budget_tokens" not in data
-                            and _local_upstream((route or {}).get("base_url") or UPSTREAM)):
-                        # conv 用转发前算好的 ckey：transform 会改写老消息，
-                        #  here 重算 conv 会漂移导致 _calib 落空（与 reset 同教训）。
-                        _apply_max_think(data, tag, mt, conv=ckey,
-                                         raise_max=not rt_max_set)
+                    if mt > 0 and "reasoning_budget_tokens" not in data:
+                        if _local_upstream((route or {}).get("base_url") or UPSTREAM):
+                            # conv 用转发前算好的 ckey：transform 会改写老消息，
+                            #  here 重算 conv 会漂移导致 _calib 落空（与 reset 同教训）。
+                            _apply_max_think(data, tag, mt, conv=ckey,
+                                             raise_max=not rt_max_set)
+                        else:
+                            # 3.70-dev：云端路由也认 GUI「思考上限」——用户自己填的数
+                            _apply_max_think_cloud(data, tag, mt,
+                                                   raise_max=not rt_max_set)
                     # 5.0.5 思考级别统一闸（3.56 起本地/云端路由都管）：GUI 选档写文件，
                     # 这里逐请求读（mtime 缓存），删客户端自带档位换成统一档。
                     _rt_url = (route or {}).get("base_url") or UPSTREAM
@@ -7264,8 +7409,11 @@ def main():
         + ("" if not _lg else f" (gate={_lg} = {LAZY_TRIGGER:g} x context, "
                               f"target={int(_work_context() * LAZY_TARGET)} = {LAZY_TARGET:g})"))
     log(f"summarization requests: thinking off, transcript trim, max_tokens <= {SUMMARY_MAX_TOKENS}")
-    log(f"longctx model: {model} @ {base} (key {'set' if key else 'MISSING'}) "
-        f"extra={LOCAL_LLM_EXTRA if LOCAL_LLM else CLOUD_LLM_EXTRA}")
+    if base or key or model:
+        log(f"longctx model: {model} @ {base} (key {'set' if key else 'MISSING'}) "
+            f"extra={LOCAL_LLM_EXTRA if LOCAL_LLM else CLOUD_LLM_EXTRA}")
+    else:
+        log("longctx model: 未配置（直通档不调用压缩模型）")
     if UP_MODEL:
         log(f"完成任务模型: {UP_MODEL} @ {UPSTREAM} (key "
             f"{'set' if UP_API_KEY else '透传客户端'})")

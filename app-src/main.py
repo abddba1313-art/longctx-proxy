@@ -58,7 +58,7 @@ messagebox = _TranslatingBox()
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8082
 DEFAULT_LISTEN = f"{LISTEN_HOST}:{LISTEN_PORT}"
-APP_VERSION = "5.2.6"
+APP_VERSION = "5.2.7"
 DEFAULT_THRESHOLD = 14000
 DEFAULT_RATIO = 0.50  # v2.0 实测最佳中心值；自适应区间为 ±0.10
 # 格子限幅 0.50~0.75：超过 0.75 时 proxy.py 的 DENSITY_MIN 会大于 DENSITY_MAX，
@@ -87,7 +87,7 @@ TASK_MODES = {
                 "不压缩、不截断、不注入；实况与超阈计数照常"),
     "skydive": ("流式 Open Skydive",
                 "Open Skydive 专用：逐字节直通、不压缩、循环护栏不扣流；"
-                "自动开界面卡片+任务账本，不用再勾选其他项"),
+                "只提供 /desk/card 与 /desk/draw 接口，不注入卡片/账本/提示词"),
     "record": ("上下文调制监测", "调制等于生成式改写，本档不改写：原文逐字直通不压缩；"
                 "台账/探针/提醒/回声率全速运行——想对照「压缩在不在场」的差别用这档"),
 }
@@ -1722,38 +1722,53 @@ class App:
         self.e_name = ttk.Entry(form, textvariable=self.v_name)
         self.e_name.grid(row=r, column=1, sticky="ew", pady=3)
         r += 1
-        ttk.Label(form, text="API 链接").grid(row=r, column=0, sticky="w", pady=3)
-        self.e_url = ttk.Entry(form, textvariable=self.v_url)
-        self.e_url.grid(row=r, column=1, sticky="ew", pady=3)
-        r += 1
-        ttk.Label(form, text="API Key").grid(row=r, column=0, sticky="w", pady=3)
-        key_row = ttk.Frame(form)
-        key_row.grid(row=r, column=1, sticky="ew", pady=3)
+        # 5.2.7：压缩模型字段收进一个子框——直通档（skydive/monitor）不调用压缩模型，
+        # 界面隐藏整块，不再占地方也不要求填写（用户 2026-12-23：增加界面复杂度，而且无用）。
+        self._comp_fields = ttk.Frame(form)
+        self._comp_fields.grid(row=r, column=0, columnspan=2, sticky="ew")
+        self._comp_fields.columnconfigure(1, weight=1)
+        cf = self._comp_fields
+        cr = 0
+        ttk.Label(cf, text="API 链接").grid(row=cr, column=0, sticky="w", pady=3)
+        self.e_url = ttk.Entry(cf, textvariable=self.v_url)
+        self.e_url.grid(row=cr, column=1, sticky="ew", pady=3)
+        cr += 1
+        ttk.Label(cf, text="API Key").grid(row=cr, column=0, sticky="w", pady=3)
+        key_row = ttk.Frame(cf)
+        key_row.grid(row=cr, column=1, sticky="ew", pady=3)
         key_row.columnconfigure(0, weight=1)
         self.key_entry = ttk.Entry(key_row, textvariable=self.v_key, show="•")
         self.key_entry.grid(row=0, column=0, sticky="ew")
         ttk.Checkbutton(key_row, text="显示", variable=self.v_show_key,
                         command=self._toggle_key).grid(row=0, column=1, padx=(6, 0))
-        r += 1
-        ttk.Label(form, text="模型官方名称").grid(row=r, column=0, sticky="w", pady=3)
-        self.e_model = ttk.Entry(form, textvariable=self.v_model)
-        self.e_model.grid(row=r, column=1, sticky="ew", pady=3)
-        r += 1
-        ttk.Label(form, text="价目链接").grid(row=r, column=0, sticky="w", pady=3)
-        self.e_price_url = ttk.Entry(form, textvariable=self.v_price_url)
-        self.e_price_url.grid(row=r, column=1, sticky="ew", pady=3)
-        r += 1
-        ttk.Label(form, text="留空 = 按 API 链接自动识别（DeepSeek 官方 / 百炼）",
-                  foreground="#666").grid(row=r, column=1, sticky="w", pady=(0, 3))
-        r += 1
-        ttk.Label(form, text="并发路数").grid(row=r, column=0, sticky="w", pady=3)
-        conc_row = ttk.Frame(form)
-        conc_row.grid(row=r, column=1, sticky="ew", pady=3)
+        cr += 1
+        ttk.Label(cf, text="模型官方名称").grid(row=cr, column=0, sticky="w", pady=3)
+        self.e_model = ttk.Entry(cf, textvariable=self.v_model)
+        self.e_model.grid(row=cr, column=1, sticky="ew", pady=3)
+        cr += 1
+        ttk.Label(cf, text="价目链接").grid(row=cr, column=0, sticky="w", pady=3)
+        self.e_price_url = ttk.Entry(cf, textvariable=self.v_price_url)
+        self.e_price_url.grid(row=cr, column=1, sticky="ew", pady=3)
+        cr += 1
+        ttk.Label(cf, text="留空 = 按 API 链接自动识别（DeepSeek 官方 / 百炼）",
+                  foreground="#666").grid(row=cr, column=1, sticky="w", pady=(0, 3))
+        cr += 1
+        ttk.Label(cf, text="并发路数").grid(row=cr, column=0, sticky="w", pady=3)
+        conc_row = ttk.Frame(cf)
+        conc_row.grid(row=cr, column=1, sticky="ew", pady=3)
         self.spin_conc = ttk.Spinbox(conc_row, from_=1, to=64, width=6,
                                      textvariable=self.v_conc)
         self.spin_conc.pack(side="left")
         ttk.Label(conc_row, text="  1-64；百炼按量付费与 DeepSeek 实测 16 路为拐点",
                   foreground="#666").pack(side="left")
+        cr += 1
+        ttk.Label(cf, text="额外参数").grid(row=cr, column=0, sticky="w", pady=3)
+        self.e_extra = ttk.Entry(cf, textvariable=self.v_extra)
+        self.e_extra.grid(row=cr, column=1, sticky="ew", pady=3)
+        cr += 1
+        ttk.Checkbutton(cf, text="本地模型（127.0.0.1:8080，并发固定 1 路）",
+                        variable=self.v_local, command=self._on_local_toggle
+                        ).grid(row=cr, column=0, columnspan=2, sticky="w", pady=(6, 2))
         r += 1
         ttk.Label(form, text="任务模式").grid(row=r, column=0, sticky="w", pady=3)
         tm_row = ttk.Frame(form)
@@ -1781,19 +1796,13 @@ class App:
         self.cb_task_mode.bind("<<ComboboxSelected>>", self._on_task_mode_change)
         self._on_task_mode_change()
         r += 1
-        ttk.Label(form, text="额外参数").grid(row=r, column=0, sticky="w", pady=3)
-        self.e_extra = ttk.Entry(form, textvariable=self.v_extra)
-        self.e_extra.grid(row=r, column=1, sticky="ew", pady=3)
-        r += 1
-        ttk.Checkbutton(form, text="本地模型（127.0.0.1:8080，并发固定 1 路）",
-                        variable=self.v_local, command=self._on_local_toggle
-                        ).grid(row=r, column=0, columnspan=2, sticky="w", pady=(6, 2))
-        r += 1
 
         actions = ttk.Frame(form)
         actions.grid(row=r, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Button(actions, text="保存配置", command=self._save).pack(side="left")
-        self.btn_test = ttk.Menubutton(actions, text="测试连接 ▾")
+        self._comp_test_row = ttk.Frame(actions)
+        self._comp_test_row.pack(side="left")
+        self.btn_test = ttk.Menubutton(self._comp_test_row, text="测试连接 ▾")
         test_menu = Menu(self.btn_test, tearoff=False)
         test_menu.add_command(label="Ping（1 token，几乎免费）",
                               command=self._test_conn)
@@ -1802,7 +1811,7 @@ class App:
         self.test_menu = test_menu
         self.btn_test["menu"] = test_menu
         self.btn_test.pack(side="left", padx=6)
-        ttk.Button(actions, text="获取价目",
+        ttk.Button(self._comp_test_row, text="获取价目",
                    command=self._fetch_comp_pricing).pack(side="left", padx=(0, 6))
         ttk.Button(actions, text="设为默认", command=self._set_default).pack(side="left")
 
@@ -3616,6 +3625,7 @@ class App:
         self._task_mode_key = val
         if hasattr(self, "lbl_task_hint"):
             self.lbl_task_hint.configure(text=i18n.t(TASK_MODES[val][1]))
+        self._apply_comp_fields_visibility()
         if _evt is None:
             return
         running = getattr(self, "_running_task_mode", None)
@@ -3625,6 +3635,28 @@ class App:
                 name=i18n.t(TASK_MODES[val][0])), "hint")
             self._stop()
             self._running_task_mode = None
+
+    def _apply_comp_fields_visibility(self) -> None:
+        """5.2.7：直通档（skydive / monitor）不调用压缩模型——隐藏压缩模型字段和它的测试按钮。"""
+        hide = getattr(self, "_task_mode_key", "auto") in ("skydive", "monitor")
+        w = getattr(self, "_comp_fields", None)
+        if w is not None:
+            try:
+                if hide:
+                    w.grid_remove()
+                else:
+                    w.grid()
+            except Exception:
+                pass
+        row = getattr(self, "_comp_test_row", None)
+        if row is not None:
+            try:
+                if hide:
+                    row.pack_forget()
+                else:
+                    row.pack(side="left")
+            except Exception:
+                pass
 
     def _refresh_list(self, select: int | None = None) -> None:
         self.tree.delete(*self.tree.get_children())
@@ -4918,7 +4950,7 @@ class App:
             if proxy_stats().get("task_mode") == "skydive":
                 self.lbl_kpi.config(text=i18n.t(
                     "流式 Open Skydive 模式：逐字节直通，无检查点台账——"
-                    "回声率/探针/建议已暂停；自动开界面卡片+任务账本"))
+                    "回声率/探针/建议已暂停；只提供 /desk/card 与 /desk/draw，不注入卡片/账本/提示词"))
                 return
             p = proxy_dir() / "kpi.jsonl"
             if not p.exists() or not hasattr(self, "kpi_canvas"):

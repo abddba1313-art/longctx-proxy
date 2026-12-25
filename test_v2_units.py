@@ -2450,9 +2450,9 @@ def test_kpi_time_axis():
     check("轴带 18px（曲线区压到 hp）", "hp = h - 18" in msrc, "missing")
     check("刻度接线：_update_kpi 调用刻度函数",
           "_kpi_time_ticks(rows, w)" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
-          'PROXY_VERSION = "3.66-dev"' in
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -2520,9 +2520,9 @@ def test_kpi_line_styles():
           'wraplength=max(200, e.width - 6)' in msrc
           and 'self.lbl_kpi_note.bind(\n            "<Configure>"' in msrc,
           "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     check("代理已动（PROXY_VERSION=3.34，版本双查）",
-          'PROXY_VERSION = "3.66-dev"' in
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -2552,7 +2552,7 @@ def test_kpi_entry_layout():
           and "云端任务模型列表" not in msrc, "still old")
     check("i18n 键同步", (p.parent / "i18n.py").read_text(encoding="utf-8")
           .count("云端任务模型") == 0, "i18n 漏改")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     # 行为级：真建界面量输入框——3.17/3.17.1 在这里 mapped=0/宽 1px，必红
     if mod and hasattr(mod, "build_root"):
         try:
@@ -2596,7 +2596,7 @@ def test_kpi_scale_p95():
           "_kpi_scale([v for v in er + ma if v is not None])" in msrc
           and "(base or 0.0) * 2" in msrc, "missing")
     check("旧 max 量程已撤", "hi = max(0.25, max(er + ma))" not in msrc, "still there")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_popup_edge():
@@ -2624,7 +2624,7 @@ def test_kpi_popup_edge():
           "改小一档" in msrc and "知识库" in msrc and ".md" in msrc, "missing")
     check("弹窗标题=降档建议", 'showinfo(\n                    "降档建议"' in msrc
           or '"降档建议"' in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_export_md():
@@ -2686,7 +2686,7 @@ def test_kpi_export_md():
           '"exports"' in msrc and "已导出" in msrc, "missing")
     check("本会话=过滤优先否则最新行",
           "_current_conv_live" in msrc and "kpi_conv" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_task_mode_monitor():
@@ -2722,7 +2722,7 @@ def test_task_mode_monitor():
     check("monitor 已进提示表", "monitor" in proxy.TASK_MODE_HINTS)
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     check("monitor 短路在 transform 入口（摘要判定之前）",
           'if TASK_MODE in _PASSTHROUGH_MODES:' in psrc
           and psrc.index('if TASK_MODE in _PASSTHROUGH_MODES:')
@@ -2751,7 +2751,7 @@ def test_task_mode_monitor():
     check("KPI 面板接线 monitor 暂停",
           'proxy_stats().get("task_mode") == "monitor"' in msrc
           and "已暂停" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_task_mode_record():
@@ -2828,7 +2828,7 @@ def test_task_mode_record():
           < psrc.index("_maybe_checkpoint_reset(body, tag, final"), "order")
     check("record 已进提示表", "record" in proxy.TASK_MODE_HINTS)
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     tm = getattr(mod, "TASK_MODES", {}) if mod else {}
     check("GUI 下拉有上下文调制监测档",
           "record" in tm and tm["record"][0] == "上下文调制监测", str(list(tm)))
@@ -2847,7 +2847,7 @@ def test_task_mode_record():
         msrc = p.read_text(encoding="utf-8")
     except Exception:
         pass
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def _font_of(widget):
@@ -2892,7 +2892,7 @@ def test_task_mode_text_visible():
           "self.lbl_task_hint.grid(row=r, column=0, columnspan=2" in msrc, "missing")
     check("说明折行宽度跟真实宽走",
           "wraplength=max(160, e.width - 4)" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     if mod and hasattr(mod, "build_root"):
         try:
             root = mod.build_root()
@@ -3037,8 +3037,8 @@ def test_kpi_model_baseline():
         check("代理 kpi 行带实际转发模型名",
               '"model": str(data.get("model") or "")' in psrc, "missing")
         check("PROXY_VERSION=3.34（代理动了 kpi 字段）",
-              'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
-        check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+              f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
+        check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     finally:
         mod.proxy_dir = old_pd
 
@@ -3082,7 +3082,7 @@ def test_kpi_green_selfview():
     check("旧 gname 硬编码已删（口径名由 kpi_green_series 给出）",
           'gname = "探针存活重心" if metric == "probe"' not in msrc, "还在")
     check("图例已写明自显语义", "没有基线时绿线照常画" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_baseline_pick_on_switch():
@@ -3132,7 +3132,7 @@ def test_baseline_pick_on_switch():
     check("候选只挑有 base 的台账行",
           'isinstance(e, dict) and e.get("base") is not None' in msrc, "missing")
     check("图例写明换模型可挑线", "选某个组＝共用那组的基线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_axis_cleanup():
@@ -3172,7 +3172,7 @@ def test_kpi_axis_cleanup():
     check("灰线右端标数值（3.24 抽成 _kpi_draw_base_label）",
           "_kpi_draw_base_label(cv, w, yb, base)" in msrc, "missing")
     check("图例改为纵轴语义", "共用一个百分比刻度" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_clear_and_gate():
@@ -3208,7 +3208,7 @@ def test_kpi_clear_and_gate():
     check("图例写明绿线永久回声口径",
           "绿线＝回声重心" in msrc, "missing")
     check("图例写明基线下拉可反悔", "「基线」下拉＝只决定灰线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_axis_draw_324():
@@ -3278,7 +3278,7 @@ def test_kpi_axis_draw_324():
         root.destroy()
     except Exception as exc:
         check("ScrollColumn 行为可用", False, f"{type(exc).__name__}: {exc}")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_chart_snapshots_325():
@@ -3351,7 +3351,7 @@ def test_kpi_chart_snapshots_325():
     check("4.2.0 起线图/基线存档入口全部收起（无残留清洗代码）",
           '"/" if c in' not in msrc and '"·" if c in' not in msrc, "still there")
     check("图例写明每模型一张图", "每模型一张图" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_kpi_buttons_visible_326():
@@ -3389,7 +3389,7 @@ def test_kpi_buttons_visible_326():
             check("基线下拉可见且在栏内", combo_ok, "")
         except Exception as exc:
             check("KPI 按钮可见性（Tk 构建）", False, repr(exc))
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_old_bucket_rename_327():
@@ -3405,7 +3405,7 @@ def test_old_bucket_rename_327():
         check("无 model 行归到新名",
               mod.kpi_model_of({"t": "13:00"}) == "qwen3.8 flash历史统计数据", "")
     check("文字行文案同步", "历史统计档（qwen3.8-flash 早期数据）" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_baseline_degenerate():
@@ -3457,7 +3457,7 @@ def test_baseline_degenerate():
           "g != BASELINE_SELF and baseline_entry_valid(e)" in msrc, "missing")
     check("接线：更新基线按模型选择（不再有混组平均）",
           "用哪款模型的全部有效数据生成新基线" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_baseline_bg_collect():
@@ -3504,9 +3504,9 @@ def test_baseline_bg_collect():
         m3, b3, n3, note3 = mod.baseline_pick(rows10)
         check("4.0.2 n<20 不足话术不带空括号",
               m3 is None and "（）" not in note3 and "不足" in note3, str(note3))
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     check("代理已动（PROXY_VERSION 仍 3.31，版本双查）",
-          'PROXY_VERSION = "3.66-dev"' in
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in
           (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8"),
           "proxy 版本漂移")
 
@@ -3555,7 +3555,7 @@ def test_kpi_range_and_model():
           "「线图时间范围」＝绿线看哪段时间" in msrc, "missing")
     check("文字行标出时间范围",
           "· 时间范围 {_kpi_range_label(win_sec)}" in msrc, "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_baseline_update_model():
@@ -3599,7 +3599,7 @@ def test_baseline_update_model():
     check("覆盖写 manual 条目并记来源模型",
           '"from_model": model' in msrc and '"src": "manual"' in msrc,
           "missing")
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_thinking_override():
@@ -3686,6 +3686,20 @@ def test_thinking_override():
               bc2.get("enable_thinking") is False
               and bc2.get("reasoning_effort") == "none"
               and "chat_template_kwargs" not in bc2, str(bc2))
+        # 3.70-dev：云端也认 GUI「思考上限」(max_think)，不预设档位（0=不改）
+        mc = {"max_tokens": 1400, "messages": []}
+        proxy._apply_max_think_cloud(mc, "t", 8000)
+        check("3.70 云端 max_think=8000 → max_tokens 10667 + reasoning_budget_tokens",
+              mc["max_tokens"] == 10667 and mc["reasoning_budget_tokens"] == 8000, str(mc))
+        mc0 = {"max_tokens": 1400, "messages": []}
+        proxy._apply_max_think_cloud(mc0, "t", 0)
+        check("3.70 思考上限 0=不改", mc0 == {"max_tokens": 1400, "messages": []}, str(mc0))
+        mc2 = {"max_tokens": 20000, "messages": []}
+        proxy._apply_max_think_cloud(mc2, "t", 8000)
+        check("3.70 客户端 max_tokens 已更大时不压低", mc2["max_tokens"] == 20000
+              and mc2["reasoning_budget_tokens"] == 8000, str(mc2))
+        check("3.70 预设档位表已删", not hasattr(proxy, "THINKING_BUDGET")
+              and not hasattr(proxy, "apply_thinking_budget"))
     finally:
         proxy.THINKING_FILE, proxy.TASK_MODE = old_file, old_mode
         proxy._THINKING_STATE.update(old_state)
@@ -4422,7 +4436,7 @@ def test_gui_cache_button_336():
           mod.rb_norm_time("abc") == "" and mod.rb_norm_time("25:00") == "")
     check("备注走 i18n", "只对下一次对话生效" in
           (p.parent / "i18n.py").read_text(encoding="utf-8"))
-    check("APP_VERSION=5.0.9", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.9", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_dump_hook_337():
@@ -4432,7 +4446,7 @@ def test_dump_hook_337():
     check("设开关且有会话才 dump",
           "if DUMP_DIR and ckey:" in psrc and "_dump_outbound(ckey, body)" in psrc)
     check("dump 写的是出站原字节", ".write_bytes(body)" in psrc)
-    check("PROXY_VERSION=3.37", 'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.37", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
 
 
 def test_cut_replay_338():
@@ -4452,7 +4466,7 @@ def test_cut_replay_338():
     import shutil
     import tempfile
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.38", 'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.38", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     check("水位重放开关默认开（PROXY_PREFIX_CUT=0 翻案）",
           'CUT_REPLAY = _env("PROXY_PREFIX_CUT", "1") == "1"' in psrc)
     check("边界按实际删除条数退", "keep_from = max(0, keep_from - removed)" in psrc
@@ -4582,7 +4596,7 @@ def test_interrupt_merge_339():
     """
     import json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.39", 'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.39", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     check("打断合并开关默认开（PROXY_INTERRUPT_MERGE=0 翻案）",
           'INTERRUPT_MERGE = _env("PROXY_INTERRUPT_MERGE", "1") == "1"' in psrc)
     check("调用点把旧问并入尾部（3.53 带上已说片段）",
@@ -4678,7 +4692,7 @@ def test_digest_lineclean_340():
     import shutil
     import tempfile
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.40", 'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.40", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     check("C 开关默认开（PROXY_DIGEST_LINECLEAN=0 翻案）",
           'DIGEST_LINECLEAN = _env("PROXY_DIGEST_LINECLEAN", "1") == "1"' in psrc)
     check("钩子在回填之后", "if DIGEST_LINECLEAN:" in psrc
@@ -4747,7 +4761,7 @@ def test_rb_fullconv_511():
     mod, p = _gui_main_mod()
     check("GUI 模块加载", mod is not None, str(p))
     msrc = p.read_text(encoding="utf-8")
-    check("APP_VERSION=5.1.1", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.1.1", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     check("截断键还原函数在", "def rb_full_conv(short: str) -> str:" in msrc)
     check("_rb_conv_now 走还原", "return rb_full_conv(self.kpi_conv)" in msrc
           and "return rb_full_conv(str(vals[0]))" in msrc)
@@ -4798,7 +4812,7 @@ def test_digest_defaults_341():
     """3.41：cap 地板按 token 缩放 + FACT_BACKFILL/EVIDENCE 默认关（多样本 k0 最优）。
     翻案：PROXY_DIGEST_CAP_FLOOR=400 回固定地板；PROXY_FACT_BACKFILL/EVIDENCE=1 回补录。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("PROXY_VERSION=3.41", 'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+    check("PROXY_VERSION=3.41", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
     check("FACT_BACKFILL 默认关",
           'FACT_BACKFILL = _env("PROXY_FACT_BACKFILL", "0")' in psrc)
     check("EVIDENCE 默认关", 'EVIDENCE = _env("PROXY_EVIDENCE", "0")' in psrc)
@@ -4847,7 +4861,7 @@ def test_ratio_clamp_510():
     check("提示在塌缩时说实话", "区间塌缩为固定值" in msrc)
     check("build_env/读取/建议三处夹子都用限幅常量",
           msrc.count("max(RATIO_MIN, min(RATIO_MAX,") >= 3)
-    check("APP_VERSION=5.1.0", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.1.0", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_first_action_eval_100():
@@ -5018,7 +5032,7 @@ def test_cache_no_outbound_334():
           '"ch": ct.get("hit")' in psrc and '"hr": ct.get("rate")' in psrc
           and '"cw": ct.get("made")' in psrc)
     check("PROXY_VERSION=3.34（代理本次动了）",
-          'PROXY_VERSION = "3.66-dev"' in psrc, "missing")
+          f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc, "missing")
 
 
 def test_gui_cache_columns_334():
@@ -5031,7 +5045,7 @@ def test_gui_cache_columns_334():
     check("帮助文字讲清与绿线不是一回事",
           "\u547d\u4e2d tok\uff0f\u547d\u4e2d\u7387" in msrc
           and "\u4e0d\u662f\u4e00\u56de\u4e8b" in msrc)
-    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("APP_VERSION=5.0.8", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     if mod is None:
         return
     base = {"key": "abcdef1234567890", "body": 1000, "tools": 10, "total": 1010,
@@ -5179,7 +5193,7 @@ def test_probe343_types_343():
 def test_selfecho_345():
     """3.45：锚点自激根治——助手复述已知锚点不再登记成新锚点；harness 碎片清账。"""
     import checkpoint as CK
-    anchor = r"D:\work\strata-qwen4-35b-q4km-380k.json 已写入，端口 8080"
+    anchor = r"D:\Strata\strata-qwen4-35b-q4km-380k.json 已写入，端口 8080"
     st = CK.new_state("t345")
     msgs = [{"role": "user", "content": "记住：" + anchor},
             {"role": "assistant", "content": "复述锚点：" + anchor + "，其余照旧。"}]
@@ -5270,7 +5284,7 @@ def test_fact_meta_347():
         check("347 助手事实 unconfirmed", bool(o) and o.get("status") == "unconfirmed", str(o))
         # ② 易变性
         check("347 数值高易变", CK._fact_vol("超时阈值 480ms") == "high")
-        check("347 路径低易变", CK._fact_vol(r"D:\work\cfg.json") == "low")
+        check("347 路径低易变", CK._fact_vol(r"D:\Strata\cfg.json") == "low")
         check("347 URL低易变", CK._fact_vol("https://example.com/a") == "low")
         # ③ 助手先说过、用户后确认 → 升级 confirmed 并刷新 at
         st2 = CK.new_state("t347b")
@@ -5397,7 +5411,7 @@ def test_penalty_gui_516():
     check("516 三个输入框标签",
           all(x in msrc for x in ('"存在惩罚"', '"频率惩罚"', '"重复惩罚"')),
           "missing")
-    check("516 APP_VERSION=5.1.6", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("516 APP_VERSION=5.1.6", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_penalty_gui_layout_516():
@@ -5527,7 +5541,7 @@ def test_loop_gui_517():
     check("517 状态行", "_refresh_loop_hint" in msrc, "missing")
     check("517 建界面不联网", "self._refresh_loop_hint()          # 只画配置" in msrc,
           "missing")
-    check("517 APP_VERSION=5.1.7", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("517 APP_VERSION=5.1.7", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_loop_gui_layout_517():
@@ -5680,7 +5694,7 @@ def test_desk_gui_525():
     check("525 i18n 有词条",
           "'Open Skydive 增强'" in isrc and "'界面卡片（UIA）'" in isrc
           and "'任务账本'" in isrc, "missing")
-    check("525 APP_VERSION=5.2.5", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("525 APP_VERSION=5.2.5", 'APP_VERSION = "5.2.7"' in msrc, "missing")
 
 
 def test_desk_gui_layout_525():
@@ -5732,16 +5746,22 @@ def test_skydive_mode_526():
         proxy.TASK_MODE = "skydive"
         proxy._ROUTING_STATE["stamp"] = None
         d = proxy.desk_cfg()
-        check("526 skydive 自动开卡片+账本",
-              d == {"ui_card": True, "task_ledger": True, "action_norm": False}, str(d))
+        check("526 skydive 不注入卡片/账本（只留接口与转发）",
+              d == {"ui_card": False, "task_ledger": False, "action_norm": False}, str(d))
         check("526 不算任务请求（不接管/不双工/不打断）",
               proxy._routing_task_request(
                   {"messages": [{"role": "user", "content": "hi"}]}) is False)
         proxy.thinking_level = lambda: "high"
-        check("526 不统一思考档",
+        check("3.68 skydive 也统一思考档（longctx 统一控制任务模型思考等级）",
+              proxy.thinking_override_for(
+                  {"messages": [{"role": "user", "content": "x"}]},
+                  "https://api.deepseek.com") == "high")
+        proxy.TASK_MODE = "monitor"
+        check("3.68 monitor 仍不统一思考档",
               proxy.thinking_override_for(
                   {"messages": [{"role": "user", "content": "x"}]},
                   "https://api.deepseek.com") is None)
+        proxy.TASK_MODE = "skydive"
         check("526 不剥思考",
               proxy.routing_hide_thinking("https://api.deepseek.com") is False)
         check("526 响应循环护栏不咬（不扣流）",
@@ -5783,13 +5803,13 @@ def test_skydive_gui_526():
     check("526 GUI 有 skydive 档",
           tm.get("skydive", ("", ""))[0] == "流式 Open Skydive", str(list(tm)))
     hint = str(tm.get("skydive", ("", ""))[1])
-    check("526 说明写明全自动",
-          "自动开界面卡片+任务账本" in hint and "不扣流" in hint, hint)
+    check("526 说明写明不注入",
+          "不注入" in hint and "不扣流" in hint, hint)
     check("526 i18n 有词条",
           "'流式 Open Skydive'" in isrc
           and "'流式 Open Skydive 直通：等待请求（逐字节原样转发，不扣流）'" in isrc,
           "missing")
-    check("526 APP_VERSION=5.2.6", 'APP_VERSION = "5.2.6"' in msrc, "missing")
+    check("526 APP_VERSION=5.2.6", 'APP_VERSION = "5.2.7"' in msrc, "missing")
     if mod:
         txt = mod.ctx_live_text({"actual": None, "task_mode": "skydive"})
         check("526 状态条认 skydive 档", "流式 Open Skydive" in txt, txt)
@@ -5847,8 +5867,8 @@ def test_desk_paths_527():
         proxy.TASK_MODE = "skydive"
         f.write_text(_j.dumps({"desk_enhance": {"ui_card": False, "verify": "on"}}), encoding="utf-8")
         proxy._ROUTING_STATE["stamp"] = None
-        check("527b skydive desk_cfg 三键（不认 verify）",
-              proxy.desk_cfg() == {"ui_card": True, "task_ledger": True, "action_norm": False},
+        check("527b skydive desk_cfg 三键（不认 verify，全关）",
+              proxy.desk_cfg() == {"ui_card": False, "task_ledger": False, "action_norm": False},
               str(proxy.desk_cfg()))
 
         def mk(obj):
@@ -5867,6 +5887,17 @@ def test_desk_paths_527():
         _stub_card = ([{"name": "二", "role": "Button", "x": 548, "y": 848, "w": 90, "h": 54}], True)
         try:
             proxy._desk_card = lambda h: _stub_card
+            # skydive 档：不注入卡片/账本/提示词（Open Skydive 自己带）
+            reqs = mk({"goal": "x", "step": 2, "recentActions": []})
+            xfs = proxy.desktop_enhance_request(reqs, "t", role="verify")
+            so = _j.loads(reqs["messages"][1]["content"][0]["text"])
+            check("527w skydive 档核对路不注入",
+                  not xfs["changed"] and "uiControls" not in so
+                  and "tuples" not in reqs["messages"][0]["content"], str(so)[:120])
+            # 其余档（routing.json desk_enhance ui_card=1）注入逻辑照旧
+            proxy.TASK_MODE = "auto"
+            f.write_text(_j.dumps({"desk_enhance": {"ui_card": True}}), encoding="utf-8")
+            proxy._ROUTING_STATE["stamp"] = None
             xfv = proxy.desktop_enhance_request(reqv, "t", role="verify")
             vo = _j.loads(reqv["messages"][1]["content"][0]["text"])
             check("527w 核对路注入紧凑控件表（含 w,h）且不动账本",
@@ -6157,7 +6188,7 @@ def test_duplex_barge_358():
     """3.58/3.66：插话即时拍板（barge-in）——配置 + peek + 接线。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("358 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("358 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("358 duplex_peek 存在", "def duplex_peek" in psrc)
     check("366 插话拍板接线",
           "duplex_peek(ckey)" in psrc and "preempt = True" in psrc)
@@ -6207,7 +6238,7 @@ def test_duplex_sentence_359():
     """3.66：句级播放闸 _duplex_gate_flush（替代 3.59 句边界切段）。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("366 _duplex_gate_flush 存在", "def _duplex_gate_flush" in psrc)
     check("366 句闸接线", "_duplex_gate_flush(" in psrc
           and "sentence_gate" in psrc)
@@ -6275,7 +6306,7 @@ def test_duplex_sentence_359():
 def test_duplex_loop_360():
     """3.60/3.66：循环护栏接进 duplex（v3：对 shown+pending 查 loop_signature，命中掐断）。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("360 _duplex_strip_loop 仍在", "def _duplex_strip_loop" in psrc)
     check("366 duplex 循环护栏接线",
           "loop_signature(" in psrc and "duplex 循环切断" in psrc
@@ -6295,7 +6326,7 @@ def test_duplex_loop_360():
 def test_duplex_prewarm_361():
     """3.66：事件驱动后不再有段间切片/连接预热（旧 prewarm 退役）。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("366 预热线程已退役",
           "_prewarm_next" not in psrc and "pre_conn" not in psrc)
     check("366 旧切片变量已退役",
@@ -6309,7 +6340,7 @@ def test_duplex_reasoning_362():
     """3.62/3.66：keep_reasoning（插话重开时带上一段思考节选，默认关）+ 插话 note。"""
     import json as _json
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("362 keep_reasoning 配置解析", 'd.get("keep_reasoning")' in psrc)
     check("362 reasoning 累积接线",
           "it_reason += rc" in psrc and "all_reason" in psrc)
@@ -6351,7 +6382,7 @@ def test_duplex_reasoning_362():
 def test_duplex_metrics_363():
     """3.63/3.66：duplex 指标埋点（请求数/耗时/插话延迟/重复率/cache 命中进会话实况）。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号 3.66-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号 3.66-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("363 _duplex_repeat_rate 存在", "def _duplex_repeat_rate" in psrc)
     check("363 record_duplex 存在", "def record_duplex" in psrc)
     check("363 usage_sink 写 duplex 指标", 'usage_sink["duplex"]' in psrc)
@@ -6374,7 +6405,7 @@ def test_duplex_metrics_363():
 def test_duplex_v3_366():
     """3.66：事件驱动双工 v3 结构判据（单流生成 + 句闸 + 拍板重开 + 结束 flush）。"""
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("366 版本号", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("366 版本号", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("366 单流：只按 finish/done/断流 结束，不按 token 数切",
           'up["messages"] = msgs' in psrc
           and "if finish is not None or got_done:" in psrc)
@@ -6397,7 +6428,7 @@ def test_duplex_control_364():
     """3.64：双工事件协议 v0 + 统一控制端点（control: inject/cancel）。"""
     import threading as _th
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("364 版本号 3.64-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("364 版本号 3.64-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     check("364 事件协议常量", "DUPLEX_EVENT_PROTOCOL" in psrc
           and "DUPLEX_EVENTS" in psrc)
     check("364 事件名齐全",
@@ -6435,7 +6466,7 @@ def test_realtime_relay_365():
     import importlib.util
     import socket as _socket
     psrc = (HERE / "proxy" / "proxy.py").read_text(encoding="utf-8")
-    check("365 版本号 3.65-dev", 'PROXY_VERSION = "3.66-dev"' in psrc)
+    check("365 版本号 3.65-dev", f'PROXY_VERSION = "{proxy.PROXY_VERSION}"' in psrc)
     rp = HERE / "proxy" / "realtime_relay.py"
     check("365 realtime_relay.py 存在", rp.exists())
     spec = importlib.util.spec_from_file_location("realtime_relay", rp)

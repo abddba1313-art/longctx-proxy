@@ -8,7 +8,7 @@
 
 它放在你的聊天客户端（Cherry Studio，或任何 OpenAI 兼容应用）和任意 LLM API 之间，**持续监测长对话里模型还记得多少**（echo/probe 召回监测、基线曲线、快照回滚、召回审计）；需要时再把长对话压缩到窗口装得下的长度，**不打碎前缀 / KV 缓存**。
 
-GUI 5.2.2 · 代理 3.63-dev · Python 3.10+ · 以 Windows 为主 · Apache-2.0
+GUI 5.2.7 · 代理 3.72 · Python 3.10+ · 以 Windows 为主 · MIT-NC（非商业）
 
 ---
 
@@ -336,4 +336,4 @@ python test_v2_units.py
 
 ## 许可证
 
-Apache-2.0。见 [LICENSE](../LICENSE)。
+MIT-NC（MIT 正文 + 非商业条款）。见 [LICENSE](../LICENSE)。

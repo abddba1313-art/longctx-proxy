@@ -8,7 +8,7 @@
 
 It sits between your chat client (Cherry Studio, or any OpenAI-compatible app) and any LLM API, **continuously monitoring what the model still remembers across long conversations** (echo/probe recall, baseline curves, snapshot rollback, recall audit) - and when you want it, compresses long conversations to fit the model's window **without breaking the prefix/KV cache**.
 
-GUI 5.2.2 · proxy 3.63-dev · Python 3.10+ · Windows-first · Apache-2.0
+GUI 5.2.7 · proxy 3.72 · Python 3.10+ · Windows-first · MIT-NC (non-commercial)
 
 ---
 
@@ -336,7 +336,7 @@ The loop breaker (3.48 / 3.49) is **not** paper-derived. It is an engineering re
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+MIT-NC (MIT text + non-commercial clause). See [LICENSE](LICENSE).
 
 ---
 
